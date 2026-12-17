@@ -1,0 +1,509 @@
+# 知享 · 知识分享论坛
+
+> 分享知识，连接思考。
+
+「知享」是一个前后端分离的知识分享论坛：用户可以在社区发布图文与视频知识帖，按分类浏览、搜索、排序，浏览帖子详情，点赞、评论（支持 Emoji 与一级回复），并上传视频作为帖子内容的一部分。
+
+- 前端：<http://localhost:5173>
+- 后端 API：<http://localhost:8080/api>
+- 完整需求与接口契约见 [SPEC.md](SPEC.md)。
+
+---
+
+## 一、项目简介
+
+论坛定位为技术/学习类知识分享社区，核心内容形态是「标题 + 摘要 + 正文（保留换行）+ 可选视频 + 可选封面」。后端使用 Spring Boot 3.4 + MyBatis-Plus + MySQL + Redis，前端使用 Vue 3 + Vite + Vue Router + Axios，全部采用自定义 CSS 实现现代清爽的知识社区风格，不依赖 Element Plus、Pinia 或外部字体/图片 CDN。
+
+---
+
+## 二、功能特性
+
+- **用户体系**：注册、登录、退出、自动登录；密码使用 BCrypt 哈希存储；登录后签发 UUID Token（Redis 存储，有效期 7 天）。
+- **知识帖**：发布、编辑、删除（逻辑删除，仅作者本人可编辑/删除）；支持标题、摘要、正文、分类、视频、封面。
+- **浏览与发现**：分类筛选（全部/后端开发/前端开发/人工智能/数据库/运维部署/算法/其他）、关键词搜索（标题/摘要/正文）、最新/热门/最多浏览排序、分页、响应式卡片网格。
+- **帖子详情**：正文保留换行分段展示；视频使用浏览器原生播放器播放（支持封面 poster）；无视频时显示封面；浏览量通过 Redis 计数并定时回写。
+- **点赞**：登录用户可切换点赞/取消点赞，点赞数同步更新，重复点赞有唯一键约束兜底。
+- **评论**：支持 Emoji 选择器、一级回复（对回复再回复会归并到根评论）、删除自己的评论；评论数同步维护。
+- **视频与图片上传**：图片 ≤ 5MB（jpg/jpeg/png/gif/webp），视频 ≤ 200MB（mp4/webm/ogg/mov）；按年月目录存储，带上传进度与预览；也支持直接填写外部视频地址。
+- **统一接口与体验**：统一响应体、中文错误提示、Token 鉴权、CORS、加载/空数据/错误状态、Toast 提示、移动端适配。
+- **初始化**：数据库与表由后端启动时的 SQL 脚本自动创建/初始化，种子数据幂等，内置演示账号与示例帖。
+
+---
+
+## 三、技术栈
+
+### 后端
+
+| 组件 | 版本 / 说明 |
+| --- | --- |
+| Java | 21 |
+| Spring Boot | 3.4.0（`spring-boot-starter-web`、`spring-boot-starter-data-redis`、`spring-boot-starter-validation`） |
+| MyBatis-Plus | 3.5.12（`mybatis-plus-spring-boot3-starter`，不使用分页拦截器，分页手写 `LIMIT offset, size`） |
+| MySQL | 9.0.1（JDBC 驱动 `mysql-connector-j`，版本由 Spring Boot BOM 管理） |
+| Redis | 本地 `localhost:6379`，数据库 0，无密码 |
+| 密码加密 | `spring-security-crypto` 的 `BCryptPasswordEncoder`（不使用 Spring Security 过滤器链） |
+| 代码简化 | Lombok（版本由 Spring Boot BOM 管理，仅编译期生效；IDEA 需安装并启用 Lombok 插件） |
+| 构建 | Maven 3.9.9，离线模式 `mvn -o` |
+| 端口 | 8080 |
+| 主类 | `com.knowledgeforum.KnowledgeForumApplication` |
+
+### 前端
+
+| 组件 | 版本 / 说明 |
+| --- | --- |
+| Vue | 3.5.11（组合式 API，不使用 Pinia） |
+| Vue Router | 4.4.5 |
+| Axios | 1.7.7 |
+| Vite | 5.4.8，`@vitejs/plugin-vue` 5.1.4 |
+| 样式 | 自定义 CSS（设计变量、渐变 Hero、卡片、圆角、轻阴影、响应式） |
+| 端口 | 5173，Vite 代理 `/api`、`/uploads` → `http://localhost:8080` |
+| 依赖安装 | `npm install --offline --no-audit --no-fund`（离线缓存） |
+
+---
+
+## 四、目录结构
+
+```text
+knowledge-forum/
+├─ SPEC.md                       # 项目规格与接口契约
+├─ README.md                     # 本文档
+├─ docker-compose.yml            # 可选：MySQL 8 + Redis 7 部署参考（本地直装用户无需使用）
+├─ .gitignore
+├─ scripts/
+│  ├─ common.ps1                 # 启动脚本公共函数（端口/依赖/日志检查）
+│  ├─ start-backend.ps1          # 启动后端（jar 或 mvn -o spring-boot:run）
+│  ├─ start-frontend.ps1         # 启动前端 Vite 开发服务器
+│  ├─ start-all.ps1              # 一键后台启动前后端
+│  ├─ stop-all.ps1               # 停止由脚本后台启动的前后端
+│  ├─ .run/                      # 运行时生成的 PID 文件（已忽略）
+│  └─ logs/                      # 运行时生成的启动日志（已忽略）
+├─ backend/
+│  ├─ pom.xml                    # Spring Boot 3.4.0 父 POM；当前 artifactId=knowledge-forum, version=1.0.0, java.version=17
+│  ├─ target/                    # 构建产物（已忽略）
+│  ├─ uploads/                   # 运行时上传目录（已忽略）
+│  └─ src/main/
+│     ├─ java/com/knowledgeforum/
+│     │  ├─ KnowledgeForumApplication.java
+│     │  ├─ common/              # Result、PageResult、BusinessException、GlobalExceptionHandler、UserContext
+│     │  ├─ config/              # WebConfig、AuthInterceptor、RedisCacheConfig、SchedulingConfig
+│     │  ├─ controller/          # AuthController、PostController、CommentController、UploadController
+│     │  ├─ dto/                 # 请求/响应对象（UserVO、PostListVO、PostDetailVO、CommentVO 等）
+│     │  ├─ entity/              # User、Post、Comment、PostLike
+│     │  ├─ mapper/              # UserMapper、PostMapper、CommentMapper、PostLikeMapper
+│     │  ├─ service/             # AuthService、PostService、PostCacheService、CommentService、UploadService、ViewCountService
+│     │  └─ task/                # ViewCountSyncTask（浏览量定时落库）
+│     └─ resources/
+│        ├─ application.yml      # 端口、数据源、Redis、上传目录等配置
+│        └─ sql/
+│           ├─ schema.sql        # 建表脚本（CREATE TABLE IF NOT EXISTS）
+│           └─ data.sql          # 种子数据（INSERT IGNORE）
+└─ frontend/
+   ├─ package.json
+   ├─ package-lock.json
+   ├─ vite.config.js             # 端口 5173，代理 /api 与 /uploads
+   ├─ index.html
+   ├─ node_modules/              # 依赖（已忽略）
+   ├─ dist/                      # 构建产物（已忽略）
+   └─ src/
+      ├─ api/                    # http.js、index.js（authApi、postApi、commentApi、uploadApi）
+      ├─ store/                  # auth.js（reactive + localStorage）
+      ├─ components/             # Navbar、EmojiPicker、Toast 等
+      ├─ views/                  # HomeView、PostDetailView、PostEditorView、LoginView、RegisterView、404
+      ├─ router/
+      └─ assets/ 或 styles/      # 自定义 CSS
+```
+
+> 实际目录以仓库当前实现为准；后端包名、类名与上述 SPEC 建议保持一致。
+
+### 后端新人阅读顺序
+
+1. `KnowledgeForumApplication.java` 和 `config/`：先看 `WebConfig`、`AuthInterceptor`、`RedisCacheConfig`、`JacksonConfig`，理解请求如何经过登录解析、统一时间格式、缓存和静态资源映射。
+2. `src/main/resources/sql/schema.sql`、`data.sql` 与 `entity/`、`mapper/`：掌握 4 张表及 MyBatis-Plus 逻辑删除、唯一约束。
+3. `controller/` → `service/`：按接口从 `AuthController`、`PostController`、`CommentController`、`UploadController` 往下追；核心流程集中在 `AuthService`、`PostService`、`PostCacheService`、`CommentService`、`UploadService`、`ViewCountService`。
+4. 公共层 `common/` 和 `dto/`：`Result`/`PageResult` 是统一响应格式，`UserContext` 保存当前登录用户，`GlobalExceptionHandler` 负责异常转 HTTP 状态。
+5. 关键 Redis key：`forum:token:<token>`（登录会话，7 天）、`postDetail::<id>`（帖子详情缓存，30 分钟）、`forum:post:views:<id>`（待落库浏览量）、`forum:post:views:dirty`（待同步帖子集合）。
+
+> 后端实体、DTO、统一响应和异常处理已使用 Lombok（`@Data`、`@NoArgsConstructor`、`@AllArgsConstructor`、`@Slf4j` 等）。在 IDE 中需要安装并启用 Lombok 插件，否则源码里看不到自动生成的 getter/setter，但不影响 Maven 编译。
+
+---
+
+## 五、环境要求
+
+| 软件 | 版本 | 说明 |
+| --- | --- | --- |
+| JDK | **21** | 需配置 `JAVA_HOME`，且 `java` 在 PATH 中；后端 `pom.xml` 当前将 `java.version` 设为 `17`（便于在本机 `JAVA_HOME` 指向 JDK 17 时也能构建），产物可直接运行在 Java 21 上；启动脚本要求 Java 17+，低于 21 时会给出警告 |
+| Maven | **3.9.9** | 离线仓库位于 `D:\dev\maven\apache-maven-3.9.9-bin\apache-maven-3.9.9\warehouse`（以本机 settings.xml 配置为准） |
+| Node.js | **20.18**（含 npm 11） | `node`、`npm` 需在 PATH 中；依赖已缓存，本地安装使用 `--offline` |
+| MySQL | **9.0.1**（localhost:3306） | 用户名 `root`，密码 `root`，数据库 `knowledge_forum`（自动创建） |
+| Redis | 本地 localhost:6379，database 0，无密码 | 用于 Token、帖子详情缓存、浏览量计数 |
+| 操作系统 | Windows 10/11 | 启动脚本为 PowerShell（Windows PowerShell 5.1 与 PowerShell 7+ 均可） |
+| 网络 | **无外网** | Maven 用 `-o`，npm 用 `--offline`；依赖均已预置 |
+
+> 环境已确认可用；项目不要求安装 Docker（`docker-compose.yml` 仅作可选部署参考）。
+
+---
+
+## 六、本地配置说明
+
+### 1. MySQL
+
+- 地址：`localhost:3306`，用户名 `root`，密码 `root`。
+- 数据库：`knowledge_forum`。JDBC URL 带有 `createDatabaseIfNotExist=true`，首次启动会自动建库。
+- 表：`forum_user`、`forum_post`、`forum_comment`、`forum_post_like`，字符集 `utf8mb4`（支持 Emoji）。
+- **数据库、表与种子数据由 SQL 初始化脚本自动创建**：后端启动时 `spring.sql.init.mode=always`，依次执行 `classpath:sql/schema.sql` 与 `classpath:sql/data.sql`；脚本使用 `CREATE TABLE IF NOT EXISTS`、`INSERT IGNORE`，可重复执行。
+- 默认连接配置写在 `backend/src/main/resources/application.yml` 中，若本机 MySQL 密码或端口不同，请修改该文件（保持 DB 名 `knowledge_forum` 即可）。
+
+### 2. Redis
+
+- 地址：`localhost:6379`，database `0`，无密码。
+- 用途：登录 Token（`forum:token:{token}`，值为 UserVO JSON，TTL 7 天）、帖子详情缓存（`postDetail`，TTL 30 分钟）、浏览量增量（`forum:post:views:{id}` 与 `forum:post:views:dirty`）。
+- 配置项位于 `application.yml` 的 `spring.data.redis.*`（host/port/database/timeout=3s）。
+
+### 3. 后端配置
+
+`backend/src/main/resources/application.yml` 关键项（默认值）：
+
+| 配置 | 默认值 |
+| --- | --- |
+| `server.port` | `8080` |
+| `spring.datasource.url` | `jdbc:mysql://localhost:3306/knowledge_forum?createDatabaseIfNotExist=true&...` |
+| `spring.datasource.username / password` | `root` / `root` |
+| `spring.data.redis.host / port / database` | `localhost` / `6379` / `0` |
+| `spring.servlet.multipart.max-file-size` | `200MB` |
+| `spring.servlet.multipart.max-request-size` | `210MB` |
+| `app.upload-dir` | `./uploads`（相对后端工作目录，即 `backend/uploads`） |
+
+> 若以其他工作目录启动后端，`./uploads` 会相对该目录解析；脚本启动时固定在后端目录（`backend/`）下运行，因此上传文件默认位于 `backend/uploads/`。
+
+### 4. 前端配置
+
+- `frontend/vite.config.js`：开发端口 `5173`，代理 `/api` 与 `/uploads` 到 `http://localhost:8080`（`changeOrigin: true`）。
+- 请求基地址为 `/api`，通过代理访问后端；生产部署时需自行将 `/api`、`/uploads` 反向代理到后端 8080。
+
+---
+
+## 七、启动步骤
+
+### 方式一：一键脚本（推荐，后台启动）
+
+项目根目录执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\start-all.ps1
+```
+
+脚本会：
+
+1. 检查 Java、Maven、端口 8080/5173，以及 MySQL(3306)、Redis(6379) 是否可达（不可达时给出警告，但不安装任何软件）；
+2. 后台启动后端：有可运行 jar 时 `java -jar`，否则 `mvn -o spring-boot:run`；
+3. 后台启动前端：缺少依赖时自动执行 `npm install --offline --no-audit --no-fund`，然后 `npm run dev`；
+4. 等待端口就绪并输出访问地址。
+
+启动成功后可访问：
+
+- 前端：<http://localhost:5173>
+- 后端 API：<http://localhost:8080/api>
+
+其它常用命令：
+
+```powershell
+# 强制离线构建后端后再启动
+powershell -ExecutionPolicy Bypass -File .\scripts\start-all.ps1 -Build
+
+# 强制用 mvn -o spring-boot:run 启动后端
+powershell -ExecutionPolicy Bypass -File .\scripts\start-all.ps1 -UseMaven
+
+# 禁止前端脚本自动执行 npm install
+powershell -ExecutionPolicy Bypass -File .\scripts\start-all.ps1 -NoInstall
+
+# 停止脚本后台启动的前后端（结束进程树）
+powershell -ExecutionPolicy Bypass -File .\scripts\stop-all.ps1
+
+# 只启动后端 / 只启动前端（默认前台运行，Ctrl+C 停止）
+powershell -ExecutionPolicy Bypass -File .\scripts\start-backend.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\start-backend.ps1 -Build
+powershell -ExecutionPolicy Bypass -File .\scripts\start-backend.ps1 -UseMaven
+powershell -ExecutionPolicy Bypass -File .\scripts\start-frontend.ps1
+```
+
+脚本参数：
+
+| 脚本 | 参数 |
+| --- | --- |
+| `start-backend.ps1` | `-Port`（默认 8080）、`-Build`（先离线打包）、`-UseMaven`（强制 Maven 运行）、`-Background`（后台）、`-WaitSeconds` |
+| `start-frontend.ps1` | `-Port`（默认 5173）、`-Background`（后台）、`-NoInstall`（不自动离线安装依赖）、`-WaitSeconds` |
+| `start-all.ps1` | `-BackendPort`、`-FrontendPort`、`-Build`、`-UseMaven`、`-NoInstall` |
+| `stop-all.ps1` | 无参数，按 `scripts\.run\*.pid` 结束进程树 |
+
+说明：
+
+- 后台模式的日志写入 `scripts\logs\backend.out.log`、`backend.err.log`、`frontend.out.log`、`frontend.err.log`；PID 写入 `scripts\.run\backend.pid`、`frontend.pid`。
+- 脚本**不会自动安装 Java、Maven、Node、MySQL、Redis 等软件**，只调用本机已有工具；唯一可能的自动操作是离线恢复项目自身的 npm 依赖（可用 `-NoInstall` 关闭）。
+- 脚本以 ASCII 英文输出，兼容 Windows PowerShell 5.1 与 PowerShell 7+。
+- 如果后端改用非 8080 端口，还需同步修改 `frontend/vite.config.js` 的代理目标。
+
+### 方式二：手动启动
+
+#### 1) 启动 MySQL 与 Redis
+
+确保本机 MySQL 9（3306）与 Redis（6379）已启动。（或使用可选 Docker Compose，见第十节，二选一。）
+
+#### 2) 启动后端
+
+```powershell
+cd D:\dev\code\learnCode\knowledge-forum\backend
+
+# 离线构建（首次或代码变更后）
+mvn -o clean package -DskipTests
+
+# 运行 jar（当前 pom.xml：artifactId=knowledge-forum，version=1.0.0）
+java -jar target\knowledge-forum-1.0.0.jar
+
+# 或者不打包，直接运行
+mvn -o spring-boot:run
+```
+
+> jar 文件名以 `backend\pom.xml` 的 `artifactId` 与 `version` 为准，当前为 `knowledge-forum-1.0.0.jar`；若后续版本号调整，构建后可用 `Get-ChildItem .\target\*.jar` 确认。启动脚本会自动选择 `backend\target\` 下最新的可运行 jar，不必手填文件名。
+
+启动成功后日志会显示 Tomcat 监听 `8080`；首次启动会自动建库、建表并写入种子数据。后端工作目录为 `backend/`，因此上传文件保存在 `backend/uploads/`。
+
+#### 3) 启动前端
+
+```powershell
+cd D:\dev\code\learnCode\knowledge-forum\frontend
+
+# 离线安装依赖（首次，或 node_modules 缺失时）
+npm install --offline --no-audit --no-fund
+
+# 启动开发服务器
+npm run dev
+```
+
+浏览器访问 <http://localhost:5173>。
+
+#### 4) 前端构建验证（可选）
+
+```powershell
+cd D:\dev\code\learnCode\knowledge-forum\frontend
+npm run build
+```
+
+构建产物位于 `frontend/dist/`（已忽略，不提交）。
+
+---
+
+## 八、演示账号
+
+后端首次启动时由 `data.sql` 写入，密码均为 `123456`（BCrypt 哈希，真实可登录）：
+
+| 用户名 | 密码 | 昵称 |
+| --- | --- | --- |
+| `admin` | `123456` | 站长小知 |
+| `demo` | `123456` | 极客阿明 |
+| `momo` | `123456` | 前端喵 |
+
+登录页也会提示演示账号。示例帖共 3 篇（后端开发、前端开发、人工智能），其中人工智能示例帖带有示例视频地址 <https://www.w3schools.com/html/mov_bbb.mp4>；示例评论包含 `👍`、`😄` 等 Emoji 以及一条回复。
+
+---
+
+## 九、核心 API 摘要
+
+- 基础路径：`http://localhost:8080/api`（前端通过 Vite 代理访问 `/api`）。
+- 认证方式：请求头 `Authorization: Bearer <token>`；Token 为 UUID，存 Redis `forum:token:{token}`，TTL 7 天；登录/注册成功返回 `{ token, user }`。
+- 统一响应（成功）：`{ "code": 0, "message": "success", "data": ... }`；失败使用对应 HTTP 状态码（400/401/403/404/409/413/500），响应体为 `{ "code": <HTTP状态码>, "message": "中文提示", "data": null }`。
+- 时间字段格式：`yyyy-MM-dd HH:mm:ss`（Asia/Shanghai）。
+- CORS 允许 `http://localhost:5173`。
+
+| 模块 | 方法 | 路径 | 需登录 | 说明 |
+| --- | --- | --- | --- | --- |
+| 认证 | POST | `/api/auth/register` | 否 | 注册并自动登录；body `{ username, password, nickname }`；用户名重复返回 409 |
+| 认证 | POST | `/api/auth/login` | 否 | 登录；body `{ username, password }`；返回 `{ token, user }` |
+| 认证 | POST | `/api/auth/logout` | 是 | 退出登录，删除 Redis 中的 Token |
+| 认证 | GET | `/api/auth/me` | 是 | 获取当前登录用户 `UserVO` |
+| 帖子 | GET | `/api/posts` | 否 | 分页列表；参数 `page`、`size`(默认 9，上限 50)、`category`（空或「全部」不过滤）、`keyword`（标题/摘要/正文模糊匹配）、`sort`（`latest` 默认 / `hot` / `views`） |
+| 帖子 | GET | `/api/posts/categories` | 否 | 分类数组：`["全部","后端开发","前端开发","人工智能","数据库","运维部署","算法","其他"]` |
+| 帖子 | GET | `/api/posts/{id}` | 可选 | 帖子详情 `PostDetailVO`；不存在/已删 404；每次访问浏览量 +1（Redis 计数）；带有效 Token 时 `liked` 表示当前用户是否已点赞 |
+| 帖子 | POST | `/api/posts` | 是 | 发布帖子；body `{ title(≤200,必填), summary(≤500), content(≤50000,必填), category(必填), videoUrl(≤500), coverUrl(≤500) }` |
+| 帖子 | PUT | `/api/posts/{id}` | 是 | 编辑帖子（仅作者，否则 403）；body 同发布 |
+| 帖子 | DELETE | `/api/posts/{id}` | 是 | 删除帖子（仅作者，逻辑删除） |
+| 点赞 | POST | `/api/posts/{id}/like` | 是 | 切换点赞；返回 `{ liked, likeCount }` |
+| 评论 | GET | `/api/posts/{postId}/comments` | 否 | 评论列表 `CommentVO[]`，按创建时间升序，不含已删除 |
+| 评论 | POST | `/api/posts/{postId}/comments` | 是 | 发表评论/回复；body `{ content(≤1000,必填), parentId(可空) }`；仅一级回复，回复回复会归并到根评论；帖子评论数 +1 |
+| 评论 | DELETE | `/api/comments/{id}` | 是 | 删除评论（仅评论作者，逻辑删除）；帖子评论数 -1（不小于 0） |
+| 上传 | POST | `/api/upload` | 是 | `multipart/form-data`，字段 `file`，可选 `type=image|video`；返回 `{ url, type, originalName, size }`；图片 ≤ 5MB，视频 ≤ 200MB |
+| 静态资源 | GET | `/uploads/**` | 否 | 映射到 `app.upload-dir`，返回已上传的图片/视频 |
+
+主要返回对象：
+
+- `UserVO`：`{ id, username, nickname, avatar, bio }`（不返回密码）
+- `PostListVO`：`{ id, title, summary, category, coverUrl, videoUrl, author, viewCount, likeCount, commentCount, createdAt }`
+- `PostDetailVO`：在 `PostListVO` 基础上增加 `{ content, liked }`
+- `CommentVO`：`{ id, postId, parentId, content, author, createdAt }`（`parentId` 为 `null` 表示顶级评论）
+- `PageResult<T>`：`{ records, total, page, size, pages }`
+
+> 列表摘要（summary）为空时由正文截取前 120 字符自动生成；更多细节（校验规则、缓存与浏览量同步策略等）以 `SPEC.md` 为准。
+
+---
+
+## 十、视频上传与评论 Emoji 使用说明
+
+### 1. 视频 / 封面上传
+
+**在页面上操作（发布/编辑帖子）：**
+
+1. 登录后点击导航栏「发布」进入 `/editor`（编辑已有帖子为 `/editor/:id`）。
+2. 在「视频上传」区域点击选择文件，或直接粘贴外部视频 URL。
+3. 上传过程显示进度条；完成后可预览、移除。封面图同样支持上传图片、预览、移除。
+4. 提交后自动跳转帖子详情页，详情页使用浏览器原生 `<video controls preload="metadata">` 播放，有封面时作为 `poster`。
+
+**限制与存储：**
+
+| 类型 | 大小上限 | 允许格式（扩展名） | 请求方式 |
+| --- | --- | --- | --- |
+| 图片（封面） | 5MB | jpg / jpeg / png / gif / webp | `POST /api/upload`，字段 `file`，可带 `type=image` |
+| 视频 | 200MB | mp4 / webm / ogg / mov | `POST /api/upload`，字段 `file`，可带 `type=video` |
+
+- 类型可由 `type` 字段指定，也可由 `Content-Type` / 扩展名推断。
+- 超限返回 413，类型不合规返回 400；Spring multipart 上限为 `max-file-size=200MB`、`max-request-size=210MB`。
+- 文件保存到 `app.upload-dir`（默认 `./uploads`，即 `backend/uploads/`）下的 `yyyy/MM/` 子目录，文件名为 UUID + 扩展名。
+- 返回的 URL 形如 `/uploads/2024/12/<uuid>.mp4`；后端通过静态资源映射 `/uploads/**` 提供访问，前端 Vite 代理 `/uploads` 到后端 8080，因此开发环境可直接播放。
+- 上传接口需要登录；未登录调用返回 401。
+- 若部署在 Nginx 等反向代理之后，需要把请求体上限调到 200MB 以上（例如 `client_max_body_size 210m;`），并同时代理 `/uploads`。
+
+**示例：用 PowerShell 直接调用上传接口：**
+
+```powershell
+$token = '<登录后拿到的 token>'
+$form = @{ file = Get-Item .\demo.mp4; type = 'video' }
+Invoke-RestMethod -Uri 'http://localhost:8080/api/upload' -Method Post -Headers @{ Authorization = "Bearer $token" } -Form $form
+```
+
+### 2. 评论 Emoji
+
+- 评论输入区（主评论输入框与回复输入框）均带有 Emoji 按钮，点击后弹出 EmojiPicker 网格面板，约 80–120 个常用 Emoji。
+- 点击面板中的 Emoji 会插入到 textarea 的**当前光标位置**（而不是末尾），可连续插入多个。
+- Emoji 以 Unicode 字符直接发送与展示（如 `👍`、`😄`），不做 shortcode 转换，也不依赖外部图片或字体 CDN。
+- 数据库使用 `utf8mb4` 字符集，评论内容限制 ≤ 1000 字符，可正常保存与显示 Emoji。
+- 回复仅支持一级：对某条回复再次回复时，后端会把 `parentId` 归并为其根评论 ID；前端按「顶级评论最新在前、回复按时间正序」展示。
+- 登录用户可删除自己的评论（逻辑删除，评论数同步减少）；未登录时评论区显示登录提示。
+
+---
+
+## 十一、数据库初始化与重置
+
+- 表结构：`forum_user`、`forum_post`、`forum_comment`、`forum_post_like`，逻辑删除字段 `deleted`（0 正常、1 删除），点赞表有唯一键 `(post_id, user_id)`。
+- 每次后端启动都会执行 `schema.sql`、`data.sql`（幂等），种子用户和示例帖不会重复插入。
+- 如删除过示例帖/示例数据，重启后端**不会**恢复（`INSERT IGNORE` 不会覆盖已存在的 ID，逻辑删除的数据仍存在）。需要完全重置时：
+
+```sql
+DROP DATABASE IF EXISTS knowledge_forum;
+```
+
+然后重启后端，重新自动建库、建表并写入种子数据。也可以只清空业务表后重启（`DELETE FROM forum_post_like; DELETE FROM forum_comment; DELETE FROM forum_post; DELETE FROM forum_user;`）。
+
+- 浏览量：访问详情时 Redis `INCR forum:post:views:{id}` 并将 id 加入 `forum:post:views:dirty`；定时任务每 60 秒把增量累加回 `forum_post.view_count` 并清理缓存。Redis 数据丢失只会影响尚未落库的浏览量增量，不影响帖子与其他数据。
+
+---
+
+## 十二、可选 Docker Compose 部署（MySQL 8 + Redis 7）
+
+`docker-compose.yml` 仅作为**可选**部署参考，**不要求本地运行**；本地已直装 MySQL 9 与 Redis 时**二选一**，不要同时启动，否则 3306/6379 端口冲突。
+
+- 镜像：`mysql:8.0`、`redis:7`；仅包含基础设施，不包含后端与前端（二者仍按本 README 在本机启动）。
+- 数据库：root / root，库 `knowledge_forum`（utf8mb4）；Redis 无密码、database 0；与 `application.yml` 默认配置一致。
+- 表与种子数据仍由后端启动时的 SQL 脚本自动创建/初始化，Compose 只预建空库。
+- 数据持久化在命名卷 `knowledge-forum-mysql-data`、`knowledge-forum-redis-data` 中。
+
+```powershell
+# 在项目根目录执行（需要 Docker Desktop / Docker Engine + Compose 插件）
+docker compose up -d
+docker compose ps
+docker compose logs -f
+docker compose down          # 停止并保留数据
+docker compose down -v       # 停止并删除数据卷（清空数据，谨慎）
+```
+
+若不使用 Docker，请忽略本节，保持本机 MySQL 9 与 Redis 运行即可。
+
+---
+
+## 十三、常见问题（FAQ）
+
+### 1. Windows 工作区权限 / 写入被拒绝
+
+- **现象**：在 `D:\dev\code\learnCode\knowledge-forum` 下写文件、执行 `mvn` / `npm` 时提示「拒绝访问」「Access is denied」「EPERM」「无法创建文件」等。
+- **原因**：目录 ACL 受限、终端/自动化环境处于只读沙箱，或 IDE 以其他用户身份运行。
+- **处理**：
+  - 用对项目目录有写权限的当前用户终端（PowerShell/IDE）操作；
+  - 右键目录 → 属性 → 安全 → 编辑，为当前用户授予「修改/写入」权限，然后重开终端；
+  - 若使用受限沙箱（如 AI/自动化终端），需要对该目录放宽写权限后再执行写文件或构建命令，写入后再恢复；
+  - 不要把项目放在 `C:\Program Files` 等受保护目录或需要管理员权限的路径下；
+  - 执行 `.ps1` 脚本被策略拦截时，使用 `powershell -ExecutionPolicy Bypass -File .\scripts\start-all.ps1`，或执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。
+
+### 2. Redis 未启动
+
+- **现象**：后端启动失败或登录/注册/详情接口返回 500，日志出现 `RedisConnectionFailureException`、`Unable to connect to Redis`、`Connection refused: localhost:6379`；`start-backend.ps1` 也会给出 WARN 提示。
+- **检查**：
+
+```powershell
+Test-NetConnection localhost -Port 6379
+# 或
+redis-cli -h localhost -p 6379 ping     # 期望返回 PONG
+```
+
+- **启动**：Windows 服务方式 `Start-Service Redis`（服务名以本机为准），或直接运行 `redis-server`；使用 Docker 时 `docker compose up -d redis`。
+- 配置要求：`localhost:6379`、database `0`、无密码，如本机不同请改 `application.yml` 的 `spring.data.redis.*`。
+
+### 3. 端口被占用（8080 / 5173）
+
+- **检查占用者**：
+
+```powershell
+Get-NetTCPConnection -LocalPort 8080 -State Listen | Select-Object LocalPort,OwningProcess
+Get-NetTCPConnection -LocalPort 5173 -State Listen | Select-Object LocalPort,OwningProcess
+# 或
+netstat -ano | findstr :8080
+```
+
+- **处理**：结束占用进程 `taskkill /PID <PID> /F`（或 `Stop-Process -Id <PID> -Force`）；若是脚本后台启动的旧实例，直接运行 `.\scripts\stop-all.ps1`。
+- **换端口**：后端 `.\scripts\start-backend.ps1 -Port 8081`（手动时为 `java -jar target\xxx.jar --server.port=8081` 或 `mvn -o spring-boot:run -Dspring-boot.run.arguments=--server.port=8081`）；前端 `.\scripts\start-frontend.ps1 -Port 5174`。**注意**：后端端口变化时需同步修改 `frontend/vite.config.js` 的代理目标，否则前端请求 `/api`、`/uploads` 会 502/404。
+
+### 4. 离线构建失败
+
+- **Maven**：必须使用 `mvn -o`（离线）；确保 Maven 的本地仓库指向已缓存依赖的目录（本环境为 `D:\dev\maven\apache-maven-3.9.9-bin\apache-maven-3.9.9\warehouse`，可在 `settings.xml` 的 `<localRepository>` 配置，或临时加 `-Dmaven.repo.local=...`）。若报 `Cannot access central in offline mode` 或找不到 `mybatis-plus-spring-boot3-starter:3.5.12`、`spring-boot-starter-parent:3.4.0` 等，说明本地仓库不完整，应核对仓库路径/账号，而不是去掉 `-o`（本环境无外网）。
+  ```powershell
+  cd backend
+  mvn -o -DskipTests clean package
+  mvn -v   # 确认使用的是 Maven 3.9.9 与 Java 21
+  ```
+  注意：项目不使用 MyBatis-Plus 的 `PaginationInnerInterceptor`/jsqlparser，分页为手写 SQL，因此不需要额外依赖。
+- **npm**：必须使用 `npm install --offline --no-audit --no-fund`；若报 `ENOTCACHED` / `cache miss`，说明本机 npm 缓存缺少对应包（`vue@3.5.11`、`vue-router@4.4.5`、`axios@1.7.7`、`vite@5.4.8`、`@vitejs/plugin-vue@5.1.4`），需在可联网环境执行一次 `npm cache add` / `npm install` 填充缓存后再离线安装；不要删除 `package-lock.json`。
+- 启动脚本内部固定使用离线参数，不会尝试联网下载。
+
+### 5. 数据库连接失败 / 演示账号无法登录
+
+- 确认 MySQL 服务已启动且 `localhost:3306` 可连、`root/root` 可登录；可用 `mysql -uroot -proot -e "SELECT VERSION();"` 验证。
+- JDBC URL 需包含 `createDatabaseIfNotExist=true`，且（MySQL 8/9 默认认证插件下）建议包含 `allowPublicKeyRetrieval=true&useSSL=false`；如登录报 `Public Key Retrieval is not allowed`，在 `application.yml` 的 JDBC URL 中补充该参数。
+- 首次启动会自动执行 `schema.sql`、`data.sql`；若启动日志里有 SQL 错误，按日志修复后重启。演示账号登录失败时，先确认 `forum_user` 表中有 `admin`、`demo`、`momo` 三条记录；必要时按第十一节重置数据库并重启后端。
+- 若后端启动日志出现 `Unknown database`，通常是 JDBC URL 未带 `createDatabaseIfNotExist=true` 或 root 账号无建库权限。
+
+### 6. 上传失败（400 / 413）
+
+- 400：文件类型不在允许范围（图片 jpg/jpeg/png/gif/webp，视频 mp4/webm/ogg/mov）或字段名不是 `file`。
+- 413：超过大小限制（图片 5MB、视频 200MB），或反向代理的请求体上限过小。
+- 无法写入：确认 `app.upload-dir`（默认 `backend/uploads`）目录存在且当前用户有写权限。
+- 上传接口需登录，未登录返回 401。
+
+### 7. 页面能打开但接口报错 / Emoji 乱码
+
+- 前端 5173 能打开但接口 404/502：确认后端已在 8080 启动、Vite 代理配置正确、后端端口未被修改。
+- Emoji 乱码：确认 MySQL 库/表/连接均为 `utf8mb4`（初始化脚本已默认），不要手动改库字符集为 `utf8`/`latin1`。
+- 跨域：开发环境通过 Vite 代理访问，无需额外配置；若直接跨域访问 8080，后端已配置允许 `http://localhost:5173`。
+
+---
+
+## 十四、说明
+
+- 本文档依据 [SPEC.md](SPEC.md) 编写。后端 `pom.xml` 当前为 `artifactId=knowledge-forum`、`version=1.0.0`，对应 jar 为 `backend\target\knowledge-forum-1.0.0.jar`；`scripts/` 下的启动脚本会自动探测 jar 与端口，不依赖固定文件名，后续版本号调整无需改脚本。配置项默认值以实际 `backend/src/main/resources/application.yml` 为准。
+- 项目所有文本文件均使用 UTF-8（无 BOM）编码；PowerShell 脚本为纯 ASCII，以兼容 Windows PowerShell 5.1。
+- 不应提交 `backend/target/`、`frontend/node_modules/`、`frontend/dist/`、`uploads/`、`*.log` 以及 IDE 配置，详见根目录 `.gitignore`。

@@ -1,0 +1,67 @@
+# =============================================================================
+# 知享 · 知识分享论坛 — 可选部署参考（仅 MySQL 8 + Redis 7）
+# =============================================================================
+# 说明：
+# 1. 本文件仅作「可选」部署参考，项目本地开发不要求安装或运行 Docker。
+# 2. 与「本地直装 MySQL 9 / Redis」二选一：
+#    本地直装版已占用 3306 / 6379，再启动本 Compose 会端口冲突。
+#    如需使用 Compose，请先停止本机 MySQL、Redis 服务，或修改下面 ports 的宿主端口
+#    （同时修改 backend/src/main/resources/application.yml 中的连接地址）。
+# 3. 这里只包含基础设施（MySQL 8 + Redis 7），不含后端/前端容器；
+#    后端与前端仍按 README 在本机启动。
+# 4. 账号/库名与 application.yml 默认配置保持一致：
+#    MySQL root / root，数据库 knowledge_forum（utf8mb4）；
+#    Redis 无密码、database 0。
+#    数据库和表由后端启动时的 SQL 初始化脚本自动创建，Compose 中只预建空库。
+# 5. 用法（需要 Docker Desktop 或 Docker Engine + Compose 插件）：
+#      docker compose up -d          # 启动
+#      docker compose ps             # 查看状态
+#      docker compose logs -f        # 查看日志
+#      docker compose down           # 停止（保留数据卷）
+#      docker compose down -v        # 停止并删除数据卷（清空数据，谨慎）
+# =============================================================================
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: knowledge-forum-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: knowledge_forum
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+08:00
+    ports:
+      - "3306:3306"
+    volumes:
+      - forum_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    image: redis:7
+    container_name: knowledge-forum-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - forum_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  forum_mysql_data:
+    name: knowledge-forum-mysql-data
+  forum_redis_data:
+    name: knowledge-forum-redis-data

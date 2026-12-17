@@ -1,0 +1,83 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { auth } from '../store/auth'
+import { showToast } from '../store/toast'
+import HomeView from '../views/HomeView.vue'
+
+const routes = [
+  {
+    path: '/',
+    name: 'home',
+    component: HomeView,
+    meta: { title: '首页' },
+  },
+  {
+    path: '/post/:id',
+    name: 'post-detail',
+    component: () => import('../views/PostDetailView.vue'),
+    meta: { title: '帖子详情' },
+  },
+  {
+    path: '/editor',
+    name: 'post-create',
+    component: () => import('../views/PostEditorView.vue'),
+    meta: { title: '发布帖子', requiresAuth: true },
+  },
+  {
+    path: '/editor/:id',
+    name: 'post-edit',
+    component: () => import('../views/PostEditorView.vue'),
+    meta: { title: '编辑帖子', requiresAuth: true },
+  },
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('../views/LoginView.vue'),
+    meta: { title: '登录' },
+  },
+  {
+    path: '/register',
+    name: 'register',
+    component: () => import('../views/RegisterView.vue'),
+    meta: { title: '注册' },
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    component: () => import('../views/NotFoundView.vue'),
+    meta: { title: '页面未找到' },
+  },
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    return { top: 0 }
+  },
+})
+
+router.beforeEach((to) => {
+  // 需要登录的页面
+  if (to.meta.requiresAuth && !auth.token) {
+    showToast('请先登录后再进行操作', 'info')
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  // 已登录用户访问登录/注册页，回首页
+  if ((to.path === '/login' || to.path === '/register') && auth.token) {
+    const redirect = typeof to.query.redirect === 'string' ? to.query.redirect : '/'
+    if (redirect.startsWith('/') && !redirect.startsWith('//')) {
+      return redirect
+    }
+    return '/'
+  }
+  return true
+})
+
+router.afterEach((to) => {
+  const base = '知享 · 知识分享论坛'
+  const title = to.meta && to.meta.title
+  document.title = title ? `${title} · ${base}` : base
+})
+
+export default router
