@@ -5,7 +5,9 @@ import AppIcon from '../components/AppIcon.vue'
 import UserAvatar from '../components/UserAvatar.vue'
 import CommentComposer from '../components/CommentComposer.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
-import { postApi, commentApi } from '../api'
+import MarkdownContent from '../components/MarkdownContent.vue'
+import ReportDialog from '../components/ReportDialog.vue'
+import { postApi, commentApi, userApi } from '../api'
 import { auth, isAdmin, isOwnerOf } from '../store/auth'
 import { showToast } from '../store/toast'
 import { categoryInk, categoryMeta } from '../utils/category'
@@ -24,6 +26,20 @@ const loadError = ref('')
 const liking = ref(false)
 const deleteModalOpen = ref(false)
 const deletingPost = ref(false)
+const favoriting = ref(false)
+
+/* ---------------- 关注 / 举报状态 ---------------- */
+const followLoading = ref(false)
+const followLoaded = ref(false)
+const following = ref(false)
+const followerCount = ref(0)
+// 每次重新加载帖子都递增，确保上一轮的资料请求不会把旧作者的关注状态写回来。
+let followRequestSeq = 0
+
+const reportOpen = ref(false)
+const reportType = ref('POST')
+const reportId = ref('')
+const reportTitle = ref('')
 
 /* ---------------- 评论状态 ---------------- */
 const comments = ref([])
@@ -52,12 +68,24 @@ const isOwner = computed(() => isOwnerOf(post.value || {}))
 const hasVideo = computed(() => Boolean(post.value && post.value.videoUrl))
 const hasImage = computed(() => Boolean(post.value && post.value.coverUrl))
 const isLiked = computed(() => Boolean(post.value && post.value.liked))
+const isFavorited = computed(() => Boolean(post.value && post.value.favorited))
+const favoriteCount = computed(() => Number(post.value && post.value.favoriteCount) || 0)
+const isMarkdown = computed(() => {
+  const format = post.value && post.value.contentFormat
+  return typeof format === 'string' && format.toUpperCase() === 'MARKDOWN'
+})
 const commentCount = computed(() => Number(post.value && post.value.commentCount) || 0)
 
 const authorIdOfPost = computed(() => {
   const a = post.value && post.value.author
-  return a ? String(a.id) : ''
+  return a && a.id !== null && a.id !== undefined && a.id !== '' ? String(a.id) : ''
 })
+const authorLink = computed(() => (authorIdOfPost.value ? `/user/${authorIdOfPost.value}` : ''))
+
+/** 统一的用户主页地址；匿名或缺少 id 的作者返回空串，调用方回退为纯文本。 */
+function userLink(user) {
+  return user && user.id !== null && user.id !== undefined && user.id !== '' ? `/user/${user.id}` : ''
+}
 
 function ts(value) {
   const date = parseDate(value)
@@ -131,14 +159,46 @@ const commentTree = computed(() => {
 })
 
 /* ---------------- 数据加载 ---------------- */
+function resetFollowState() {
+  followRequestSeq += 1
+  followLoaded.value = false
+  following.value = false
+  followerCount.value = 0
+  return followRequestSeq
+}
+
+/**
+ * 关注状态是独立于帖子详情的附加信息：失败不阻塞正文与评论。
+ * 按钮仍可点击，toggleFollow 会由后端重新校验并返回真实的 following / followerCount。
+ */
+async function loadAuthorFollow(authorId, seq) {
+  if (!authorId) return
+  try {
+    const profile = await userApi.profile(authorId, { silent: true })
+    if (seq !== followRequestSeq || !profile) return
+    following.value = Boolean(profile.following)
+    followerCount.value = Number(profile.followerCount) || 0
+    followLoaded.value = true
+  } catch (e) {
+    // 非关键信息静默失败：不过期也不覆盖其他请求已写入的状态
+    if (seq === followRequestSeq) followLoaded.value = false
+  }
+}
+
 async function loadPost() {
+  const seq = resetFollowState()
   loading.value = true
   loadError.value = ''
   notFound.value = false
   try {
     const data = await postApi.detail(postId.value, { silent: true })
     post.value = data || null
-    if (!post.value) notFound.value = true
+    if (!post.value) {
+      notFound.value = true
+    } else {
+      // 与正文分开加载：资料接口慢或失败都不影响阅读，也不阻塞评论区。
+      loadAuthorFollow(authorIdOfPost.value, seq)
+    }
   } catch (error) {
     if (error && error.status === 404) {
       notFound.value = true
@@ -190,6 +250,78 @@ async function toggleLike() {
   } finally {
     liking.value = false
   }
+}
+
+async function toggleFavorite() {
+  if (!post.value || favoriting.value) return
+  if (!requireLogin('请先登录后再收藏')) return
+  const targetId = post.value.id
+  favoriting.value = true
+  try {
+    const data = await postApi.toggleFavorite(targetId)
+    if (!post.value || post.value.id !== targetId) return
+    post.value.favorited = Boolean(data && data.favorited)
+    post.value.favoriteCount = Number(data && data.favoriteCount) || 0
+    showToast(post.value.favorited ? '已收藏，可在个人中心的“我的收藏”查看' : '已取消收藏', 'success')
+  } catch (error) {
+    showToast((error && error.message) || '操作失败，请稍后重试', 'error')
+  } finally {
+    favoriting.value = false
+  }
+}
+
+/* ---------------- 关注作者 ---------------- */
+async function toggleFollow() {
+  const targetId = authorIdOfPost.value
+  if (!targetId || followLoading.value || isOwner.value) return
+  if (!requireLogin('登录后才能关注作者')) return
+  followLoading.value = true
+  try {
+    const data = await userApi.toggleFollow(targetId)
+    // 请求期间若帖子已重新加载（作者变化），丢弃旧响应
+    if (targetId !== authorIdOfPost.value) return
+    following.value = Boolean(data && data.following)
+    followerCount.value = Number(data && data.followerCount) || 0
+    followLoaded.value = true
+    showToast(following.value ? `已关注 ${authorName.value}` : '已取消关注', 'success')
+  } catch (error) {
+    showToast((error && error.message) || (following.value ? '取消关注失败，请稍后重试' : '关注失败，请稍后重试'), 'error')
+  } finally {
+    followLoading.value = false
+  }
+}
+
+/* ---------------- 举报入口 ---------------- */
+/**
+ * 自己的内容不显示举报入口（未登录时无法判断归属，先显示，点击后再引导登录）。
+ * 这里只控制入口显隐，真正的权限与重复举报校验由后端负责。
+ */
+function canReport(authorInfo) {
+  if (auth.user && authorInfo && authorInfo.id !== null && authorInfo.id !== undefined) {
+    return String(authorInfo.id) !== String(auth.user.id)
+  }
+  return true
+}
+
+function openReport(type, target, title) {
+  if (!target || target.id === null || target.id === undefined) return
+  if (!requireLogin('请先登录后再举报')) return
+  reportType.value = type
+  reportId.value = target.id
+  reportTitle.value = title || ''
+  reportOpen.value = true
+}
+
+function reportPost() {
+  if (!post.value) return
+  openReport('POST', post.value, String(post.value.title || '帖子').slice(0, 80))
+}
+
+function reportComment(comment) {
+  if (!comment) return
+  const label = (comment.author && (comment.author.nickname || comment.author.username)) || '用户'
+  const raw = String(comment.content || '').replace(/\s+/g, ' ').trim()
+  openReport('COMMENT', comment, `评论（${label}）：${raw.slice(0, 40)}${raw.length > 40 ? '…' : ''}`)
 }
 
 function fallbackCopy(text) {
@@ -364,8 +496,17 @@ function isPostAuthorComment(comment) {
 }
 
 onMounted(() => {
-  loadPost()
-  loadComments()
+  const tasks = [loadPost(), loadComments()]
+  // 通知中心会跳到 /post/:id#comments；路由的 scrollBehavior 在数据回来前找不到评论区，
+  // 所以等内容渲染完成后再滚动一次。
+  if (route.hash === '#comments') {
+    Promise.all(tasks).then(async () => {
+      await nextTick()
+      if (loading.value || !post.value) return
+      const el = document.getElementById('comments')
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
 })
 </script>
 
@@ -451,9 +592,20 @@ onMounted(() => {
 
           <div class="article-meta">
             <div class="meta-author">
-              <UserAvatar :user="author" :size="42" />
+              <RouterLink
+                v-if="authorLink"
+                :to="authorLink"
+                class="meta-author-avatar"
+                :aria-label="`查看 ${authorName} 的主页`"
+              >
+                <UserAvatar :user="author" :size="42" />
+              </RouterLink>
+              <UserAvatar v-else :user="author" :size="42" />
               <div class="meta-author-info">
-                <span class="meta-author-name">{{ authorName }}</span>
+                <RouterLink v-if="authorLink" :to="authorLink" class="meta-author-name meta-author-link">
+                  {{ authorName }}
+                </RouterLink>
+                <span v-else class="meta-author-name">{{ authorName }}</span>
                 <span class="meta-author-sub">
                   <AppIcon name="clock" :size="12" />
                   <span :title="formatDateTime(post.createdAt)">{{ timeAgo(post.createdAt) }}</span>
@@ -461,12 +613,29 @@ onMounted(() => {
                   <span>{{ formatDateTime(post.createdAt) }}</span>
                 </span>
               </div>
+              <!-- 自己的帖子不显示关注按钮；未登录时保留入口，点击后引导登录。 -->
+              <button
+                v-if="!isOwner && authorLink"
+                type="button"
+                class="follow-btn"
+                :class="{ following }"
+                :disabled="followLoading"
+                :aria-pressed="following"
+                @click="toggleFollow"
+              >
+                <AppIcon :name="following ? 'check' : 'plus'" :size="13" :stroke-width="2.5" />
+                <span>{{ followLoading ? '处理中…' : following ? '已关注' : '关注' }}</span>
+              </button>
             </div>
 
             <div class="meta-stats">
               <span class="meta-stat" title="浏览量">
                 <AppIcon name="eye" :size="15" />
                 <span>{{ formatCount(post.viewCount) }}</span>
+              </span>
+              <span v-if="followLoaded && authorIdOfPost" class="meta-stat" title="作者粉丝数">
+                <AppIcon name="user" :size="15" />
+                <span>{{ formatCount(followerCount) }}</span>
               </span>
               <button type="button" class="meta-stat clickable" title="查看评论" @click="scrollToComments">
                 <AppIcon name="comment" :size="15" />
@@ -488,6 +657,21 @@ onMounted(() => {
               <span>{{ isLiked ? '已点赞' : '点赞' }}</span>
               <span class="like-count">{{ formatCount(post.likeCount) }}</span>
             </button>
+            <button
+              type="button"
+              class="like-btn favorite-btn"
+              :class="{ favorited: isFavorited }"
+              :disabled="favoriting"
+              :aria-pressed="isFavorited"
+              :aria-label="isFavorited ? '取消收藏' : '收藏帖子'"
+              @click="toggleFavorite"
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path :fill="isFavorited ? 'currentColor' : 'none'" d="M12 2.6l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.5l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.6z" />
+              </svg>
+              <span>{{ isFavorited ? '已收藏' : '收藏' }}</span>
+              <span class="like-count">{{ formatCount(favoriteCount) }}</span>
+            </button>
             <button type="button" class="btn btn-outline btn-sm" @click="copyLink">
               <AppIcon name="link" :size="15" />
               <span>复制链接</span>
@@ -505,6 +689,15 @@ onMounted(() => {
                 <span>{{ isOwner ? '删除' : '删除（管理员）' }}</span>
               </button>
             </template>
+            <button
+              v-if="canReport(author)"
+              type="button"
+              class="btn btn-ghost btn-sm report-btn"
+              @click="reportPost"
+            >
+              <AppIcon name="alert-circle" :size="15" />
+              <span>举报</span>
+            </button>
           </div>
         </header>
 
@@ -526,7 +719,11 @@ onMounted(() => {
         </div>
 
         <!-- 正文 -->
-        <div class="article-content">{{ post.content }}</div>
+        <!-- MARKDOWN 由统一的渲染组件做安全过滤；其余格式保留纯文本换行排版 -->
+        <div v-if="isMarkdown" class="article-markdown">
+          <MarkdownContent :source="post.content || ''" />
+        </div>
+        <div v-else class="article-content">{{ post.content }}</div>
 
         <footer class="article-foot">
           <span class="article-foot-tip">
@@ -614,10 +811,25 @@ onMounted(() => {
         <ul v-else class="comment-list">
           <li v-for="group in commentTree" :key="group.comment.id" class="comment-item">
             <div class="comment-main">
-              <UserAvatar :user="group.comment.author" :size="40" />
+              <RouterLink
+                v-if="userLink(group.comment.author)"
+                :to="userLink(group.comment.author)"
+                class="comment-avatar-link"
+                :aria-label="`查看 ${(group.comment.author && (group.comment.author.nickname || group.comment.author.username)) || '匿名用户'} 的主页`"
+              >
+                <UserAvatar :user="group.comment.author" :size="40" />
+              </RouterLink>
+              <UserAvatar v-else :user="group.comment.author" :size="40" />
               <div class="comment-body">
                 <div class="comment-head">
-                  <span class="comment-author">{{ (group.comment.author && (group.comment.author.nickname || group.comment.author.username)) || '匿名用户' }}</span>
+                  <RouterLink
+                    v-if="userLink(group.comment.author)"
+                    :to="userLink(group.comment.author)"
+                    class="comment-author comment-author-link"
+                  >
+                    {{ (group.comment.author && (group.comment.author.nickname || group.comment.author.username)) || '匿名用户' }}
+                  </RouterLink>
+                  <span v-else class="comment-author">{{ (group.comment.author && (group.comment.author.nickname || group.comment.author.username)) || '匿名用户' }}</span>
                   <span v-if="isPostAuthorComment(group.comment)" class="comment-badge">作者</span>
                   <span
                     class="comment-time"
@@ -644,6 +856,15 @@ onMounted(() => {
                     <AppIcon name="trash" :size="13" />
                     <span>删除</span>
                   </button>
+                  <button
+                    v-if="canReport(group.comment.author)"
+                    type="button"
+                    class="text-btn"
+                    @click="reportComment(group.comment)"
+                  >
+                    <AppIcon name="alert-circle" :size="13" />
+                    <span>举报</span>
+                  </button>
                 </div>
 
                 <!-- 回复输入框（一级回复） -->
@@ -665,10 +886,25 @@ onMounted(() => {
                 <!-- 一级回复列表 -->
                 <ul v-if="group.replies.length" class="reply-list">
                   <li v-for="reply in group.replies" :key="reply.id" class="reply-item">
-                    <UserAvatar :user="reply.author" :size="30" />
+                    <RouterLink
+                      v-if="userLink(reply.author)"
+                      :to="userLink(reply.author)"
+                      class="comment-avatar-link"
+                      :aria-label="`查看 ${(reply.author && (reply.author.nickname || reply.author.username)) || '匿名用户'} 的主页`"
+                    >
+                      <UserAvatar :user="reply.author" :size="30" />
+                    </RouterLink>
+                    <UserAvatar v-else :user="reply.author" :size="30" />
                     <div class="reply-body">
                       <div class="comment-head">
-                        <span class="comment-author">{{ (reply.author && (reply.author.nickname || reply.author.username)) || '匿名用户' }}</span>
+                        <RouterLink
+                          v-if="userLink(reply.author)"
+                          :to="userLink(reply.author)"
+                          class="comment-author comment-author-link"
+                        >
+                          {{ (reply.author && (reply.author.nickname || reply.author.username)) || '匿名用户' }}
+                        </RouterLink>
+                        <span v-else class="comment-author">{{ (reply.author && (reply.author.nickname || reply.author.username)) || '匿名用户' }}</span>
                         <span v-if="isPostAuthorComment(reply)" class="comment-badge">作者</span>
                         <span class="comment-time" :title="formatDateTime(reply.createdAt)">{{ timeAgo(reply.createdAt) }}</span>
                       </div>
@@ -682,6 +918,15 @@ onMounted(() => {
                         >
                           <AppIcon name="trash" :size="13" />
                           <span>删除</span>
+                        </button>
+                        <button
+                          v-if="canReport(reply.author)"
+                          type="button"
+                          class="text-btn"
+                          @click="reportComment(reply)"
+                        >
+                          <AppIcon name="alert-circle" :size="13" />
+                          <span>举报</span>
                         </button>
                       </div>
                     </div>
@@ -714,6 +959,14 @@ onMounted(() => {
       :loading="deletingComment"
       @confirm="confirmDeleteComment"
       @cancel="cancelDeleteComment"
+    />
+
+    <!-- 举报弹窗：成功提示与提交逻辑由 ReportDialog 自己负责，这里只提供目标 -->
+    <ReportDialog
+      v-model:open="reportOpen"
+      :target-type="reportType"
+      :target-id="reportId"
+      :target-title="reportTitle"
     />
   </div>
 </template>
@@ -842,19 +1095,89 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
 .meta-author-info {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  flex: 1 1 auto;
   line-height: 1.4;
+}
+
+.meta-author-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 50%;
+  transition: transform var(--transition);
+}
+
+.meta-author-avatar:hover {
+  transform: translateY(-1px);
 }
 
 .meta-author-name {
   color: var(--color-text);
   font-size: 0.92rem;
   font-weight: 700;
+}
+
+.meta-author-link {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--transition);
+}
+
+.meta-author-link:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
+/* 关注按钮沿用页面胶囊形操作按钮的语言，状态颜色与品牌紫/已点赞区分。 */
+.follow-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 5px 13px;
+  border: 1.5px solid #c7d2fe;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: var(--color-primary-dark);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: nowrap;
+  transition: color var(--transition), background-color var(--transition),
+    border-color var(--transition), transform var(--transition);
+}
+
+.follow-btn:hover {
+  border-color: #a5b4fc;
+  background: #e0e7ff;
+  transform: translateY(-1px);
+}
+
+.follow-btn.following {
+  border-color: var(--color-border);
+  background: #fff;
+  color: var(--color-text-secondary);
+}
+
+.follow-btn.following:hover {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #dc2626;
+}
+
+.follow-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+  transform: none;
 }
 
 .meta-author-sub {
@@ -952,6 +1275,40 @@ onMounted(() => {
   background: rgba(255, 255, 255, 0.24);
 }
 
+/* 收藏按钮与点赞按钮同形，用琥珀色区分两种操作，避免误触。 */
+.favorite-btn:hover {
+  border-color: #fcd34d;
+  color: #b45309;
+  background: #fffbeb;
+}
+
+.favorite-btn.favorited {
+  border-color: transparent;
+  background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(245, 158, 11, 0.28);
+}
+
+.favorite-btn.favorited:hover {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+}
+
+.favorite-btn.favorited .like-count {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.report-btn {
+  margin-left: auto;
+  color: var(--color-text-muted);
+}
+
+.report-btn:hover {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
 .article-media {
   margin-top: 24px;
   overflow: hidden;
@@ -985,6 +1342,33 @@ onMounted(() => {
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+/* Markdown 正文由 MarkdownContent 提供排版，这里只负责外边距与溢出兜底。 */
+.article-markdown {
+  margin-top: 26px;
+  min-width: 0;
+  color: #334155;
+  font-size: 1rem;
+  line-height: 1.9;
+  overflow-wrap: anywhere;
+}
+
+.article-markdown :deep(pre) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.article-markdown :deep(img),
+.article-markdown :deep(video) {
+  max-width: 100%;
+  height: auto;
+}
+
+.article-markdown :deep(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .article-foot {
@@ -1139,6 +1523,31 @@ onMounted(() => {
   color: var(--color-text);
   font-size: 0.9rem;
   font-weight: 700;
+}
+
+.comment-author-link {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--transition);
+}
+
+.comment-author-link:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
+.comment-avatar-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: flex-start;
+  border-radius: 50%;
+  transition: transform var(--transition);
+}
+
+.comment-avatar-link:hover {
+  transform: translateY(-1px);
 }
 
 .comment-badge {
@@ -1322,6 +1731,15 @@ onMounted(() => {
   .article-content {
     font-size: 0.96rem;
     line-height: 1.9;
+  }
+
+  .article-markdown {
+    font-size: 0.96rem;
+    line-height: 1.85;
+  }
+
+  .report-btn {
+    margin-left: 0;
   }
 
   .comments-card {

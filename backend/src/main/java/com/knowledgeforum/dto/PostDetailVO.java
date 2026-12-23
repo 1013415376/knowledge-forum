@@ -22,4 +22,10 @@ public class PostDetailVO extends PostListVO {
 
     /** 当前登录用户是否已点赞；未登录固定为 false */
     private Boolean liked = Boolean.FALSE;
+
+    /** 当前登录用户是否已收藏；不会写入公共详情缓存 */
+    private Boolean favorited = Boolean.FALSE;
+
+    /** 帖子被收藏总数；与当前用户无关，但每次查询时实时补充以反映其他用户的收藏变化 */
+    private Long favoriteCount = 0L;
 }

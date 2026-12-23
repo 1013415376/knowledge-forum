@@ -1,9 +1,10 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import UserAvatar from './UserAvatar.vue'
 import { auth, isLoggedIn, isAdmin, clearAuth } from '../store/auth'
+import { notificationState, refreshUnread, resetUnread } from '../store/notifications'
 import { showToast } from '../store/toast'
 import { authApi } from '../api'
 
@@ -16,6 +17,19 @@ const keyword = ref('')
 const loggingOut = ref(false)
 
 const userMenuRef = ref(null)
+
+/** 未读数轮询间隔：通知是弱实时信息，30 秒足够及时，也能避免每个页面都各自发请求。 */
+const UNREAD_POLL_MS = 30000
+let unreadTimer = null
+
+const hasUnread = computed(() => notificationState.unreadCount > 0)
+const unreadBadge = computed(() => (notificationState.unreadCount > 99 ? '99+' : String(notificationState.unreadCount)))
+const unreadLabel = computed(() => (hasUnread.value ? `通知中心，${notificationState.unreadCount} 条未读` : '通知中心'))
+
+/** 通知中心在已读/删除后派发 notifications:refresh，由常驻的 Navbar 向服务端校准徽标。 */
+function onNotificationsRefresh() {
+  refreshUnread()
+}
 
 function closeMenus() {
   menuOpen.value = false
@@ -67,17 +81,48 @@ watch(
     closeMenus()
     // 离开首页时清空导航搜索框
     if (route.path !== '/') keyword.value = ''
+    // 路由变化顺手校准未读数（例如刚在通知中心操作完返回）。
+    if (auth.token) refreshUnread()
+  }
+)
+
+// 登录、退出或切换账号时，未读徽标必须跟随当前 token，不能沿用上一账号的数字。
+watch(
+  () => auth.token,
+  (token) => {
+    if (token) {
+      refreshUnread()
+    } else {
+      resetUnread()
+    }
   }
 )
 
 onMounted(() => {
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onDocumentKeydown)
+  window.addEventListener('notifications:refresh', onNotificationsRefresh)
+  if (auth.token) refreshUnread()
+  unreadTimer = window.setInterval(() => {
+    // 标签页不可见时不轮询，回到前台后由 visibilitychange 立即补一次。
+    if (auth.token && !document.hidden) refreshUnread()
+  }, UNREAD_POLL_MS)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
+
+function onVisibilityChange() {
+  if (!document.hidden && auth.token) refreshUnread()
+}
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocumentClick)
   document.removeEventListener('keydown', onDocumentKeydown)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('notifications:refresh', onNotificationsRefresh)
+  if (unreadTimer !== null) {
+    window.clearInterval(unreadTimer)
+    unreadTimer = null
+  }
 })
 </script>
 
@@ -130,6 +175,19 @@ onBeforeUnmount(() => {
 
       <div class="nav-actions">
         <template v-if="isLoggedIn">
+          <RouterLink
+            to="/notifications"
+            class="nav-icon-btn notif-link"
+            :class="{ active: route.path.startsWith('/notifications') }"
+            :aria-label="unreadLabel"
+            :title="unreadLabel"
+          >
+            <svg class="bell-icon" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span v-if="hasUnread" class="notif-badge" aria-hidden="true">{{ unreadBadge }}</span>
+          </RouterLink>
           <button type="button" class="btn btn-primary btn-sm nav-publish" @click="goEditor">
             <AppIcon name="plus" :size="15" :stroke-width="2.5" />
             <span>发布帖子</span>
@@ -155,6 +213,18 @@ onBeforeUnmount(() => {
                     <span v-if="auth.user && auth.user.username">@{{ auth.user.username }}</span>
                   </div>
                 </div>
+                <RouterLink to="/me" class="dropdown-item" role="menuitem">
+                  <AppIcon name="user" :size="16" />
+                  <span>个人中心</span>
+                </RouterLink>
+                <RouterLink to="/notifications" class="dropdown-item" role="menuitem">
+                  <svg class="dropdown-bell" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                  </svg>
+                  <span>通知中心</span>
+                  <span v-if="hasUnread" class="dropdown-badge" aria-hidden="true">{{ unreadBadge }}</span>
+                </RouterLink>
                 <button type="button" class="dropdown-item" role="menuitem" @click="goEditor">
                   <AppIcon name="edit" :size="16" />
                   <span>发布帖子</span>
@@ -162,6 +232,10 @@ onBeforeUnmount(() => {
                 <RouterLink v-if="isAdmin" to="/admin/posts" class="dropdown-item admin-dropdown-item" role="menuitem">
                   <AppIcon name="shield" :size="16" />
                   <span>帖子管理后台</span>
+                </RouterLink>
+                <RouterLink v-if="isAdmin" to="/admin/reports" class="dropdown-item admin-dropdown-item" role="menuitem">
+                  <AppIcon name="alert-circle" :size="16" />
+                  <span>举报处理</span>
                 </RouterLink>
                 <button type="button" class="dropdown-item danger" role="menuitem" :disabled="loggingOut" @click="handleLogout">
                   <AppIcon name="logout" :size="16" />
@@ -218,6 +292,22 @@ onBeforeUnmount(() => {
           >
             <AppIcon name="edit" :size="17" />
             <span>发布帖子</span>
+          </RouterLink>
+          <RouterLink v-if="isLoggedIn" to="/me" class="mobile-link" @click="closeMenus">
+            <AppIcon name="user" :size="17" />
+            <span>个人中心</span>
+          </RouterLink>
+          <RouterLink v-if="isLoggedIn" to="/notifications" class="mobile-link" @click="closeMenus">
+            <svg class="mobile-bell" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span>通知中心</span>
+            <span v-if="hasUnread" class="mobile-badge" :aria-label="`${notificationState.unreadCount} 条未读`">{{ unreadBadge }}</span>
+          </RouterLink>
+          <RouterLink v-if="isAdmin" to="/admin/reports" class="mobile-link mobile-admin-link" @click="closeMenus">
+            <AppIcon name="alert-circle" :size="17" />
+            <span>举报处理</span>
           </RouterLink>
           <RouterLink v-if="isAdmin" to="/admin/posts" class="mobile-link mobile-admin-link" @click="closeMenus">
             <AppIcon name="shield" :size="17" />
@@ -380,6 +470,86 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.nav-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  color: var(--color-text-secondary);
+  transition: color var(--transition), background-color var(--transition);
+}
+
+.nav-icon-btn:hover,
+.nav-icon-btn.active {
+  color: var(--color-primary-dark);
+  background: var(--color-primary-soft);
+}
+
+.bell-icon {
+  display: block;
+}
+
+.notif-badge {
+  position: absolute;
+  top: -3px;
+  right: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.dropdown-bell,
+.mobile-bell {
+  flex-shrink: 0;
+}
+
+.dropdown-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.mobile-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.6;
 }
 
 .user-menu {
@@ -608,6 +778,18 @@ onBeforeUnmount(() => {
 
   .nav-links {
     margin-left: auto;
+  }
+}
+
+/* 781–920px 是窄平板：桌面导航仍然显示，但没有搜索框的空间。
+   这里收紧用户名并把铃铛收进头像菜单，避免管理员多一个入口后横向溢出。 */
+@media (max-width: 920px) {
+  .nav-icon-btn {
+    display: none;
+  }
+
+  .user-trigger {
+    max-width: 150px;
   }
 }
 

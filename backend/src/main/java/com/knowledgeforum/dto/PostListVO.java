@@ -53,6 +53,9 @@ public class PostListVO implements Serializable {
     /** 是否置顶；旧版详情缓存没有该字段时按未置顶处理 */
     private Boolean pinned;
 
+    /** 正文格式：PLAIN 纯文本 / MARKDOWN。旧版缓存缺失时由转换层回退为 PLAIN */
+    private String contentFormat;
+
     /** 发布时间 */
     private LocalDateTime createdAt;
 }

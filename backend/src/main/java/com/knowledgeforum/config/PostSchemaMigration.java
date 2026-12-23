@@ -32,6 +32,10 @@ public class PostSchemaMigration implements InitializingBean {
         ensureColumn("hidden",
                 "ALTER TABLE forum_post ADD COLUMN hidden TINYINT NOT NULL DEFAULT 0 "
                         + "COMMENT '管理员下架：0 正常 1 已下架' AFTER pinned");
+        // 第一轮内容体验升级：历史帖子默认按纯文本展示，不能误当成 Markdown 解析。
+        ensureColumn("content_format",
+                "ALTER TABLE forum_post ADD COLUMN content_format VARCHAR(16) NOT NULL DEFAULT 'PLAIN' "
+                        + "COMMENT '正文格式：PLAIN 纯文本 / MARKDOWN' AFTER content");
         // 公开列表和后台“已发布/置顶/下架”筛选共享 deleted + hidden + pinned 条件；
         // 把排序字段 created_at 放在末尾，可同时满足过滤和“置顶优先、新帖在前”的排序。
         ensureIndex("idx_post_governance",

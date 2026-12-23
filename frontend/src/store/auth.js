@@ -17,6 +17,9 @@ function readUser() {
 export const auth = reactive({
   token: localStorage.getItem(TOKEN_KEY) || '',
   user: readUser(),
+  // 401 恢复期间会先清 token 再跳登录页。这段短暂窗口不是用户主动退出首页，
+  // 页面 watcher 不能用“已是游客”去改写当前地址，否则会丢失登录后的回跳目标。
+  redirectingToLogin: false,
 })
 
 /** 是否已登录（以本地是否存在 token 为准，用户信息稍后由 /auth/me 补齐） */
@@ -34,6 +37,7 @@ export const isAdmin = computed(() => {
 export function setAuth(token, user) {
   auth.token = token || ''
   auth.user = user || null
+  auth.redirectingToLogin = false
   if (token) {
     localStorage.setItem(TOKEN_KEY, token)
   } else {

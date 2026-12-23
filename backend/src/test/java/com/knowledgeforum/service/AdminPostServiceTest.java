@@ -47,6 +47,7 @@ class AdminPostServiceTest {
     private AdminPostMapper adminPostMapper;
     private UserMapper userMapper;
     private PostCacheService postCacheService;
+    private PostSearchService postSearchService;
     private AdminPostService service;
 
     @BeforeEach
@@ -54,7 +55,8 @@ class AdminPostServiceTest {
         adminPostMapper = mock(AdminPostMapper.class);
         userMapper = mock(UserMapper.class);
         postCacheService = mock(PostCacheService.class);
-        service = new AdminPostService(adminPostMapper, userMapper, postCacheService);
+        postSearchService = mock(PostSearchService.class);
+        service = new AdminPostService(adminPostMapper, userMapper, postCacheService, postSearchService);
         authenticateWith("ROLE_ADMIN");
     }
 

@@ -8,7 +8,7 @@ import { adminApi } from '../api'
 import { showToast } from '../store/toast'
 import {
   categoryMeta,
-  categoryOptions as categories,
+  categoryOptions,
   loadCategories as loadCategoryRegistry,
 } from '../utils/category'
 import { formatCount, formatDateTime, timeAgo } from '../utils/format'
@@ -554,7 +554,7 @@ onMounted(() => {
               </label>
               <select v-model="currentCategory" class="select filter-select" aria-label="按分类筛选" @change="selectCategory">
                 <option value="">全部分类</option>
-                <option v-for="name in categories" :key="name" :value="name">{{ name }}</option>
+                <option v-for="item in categoryOptions" :key="item.name" :value="item.name">{{ item.name }}</option>
               </select>
               <select v-model="currentSort" class="select filter-select" aria-label="排序方式" @change="selectSort">
                 <option v-for="item in SORT_OPTIONS" :key="item.value" :value="item.value">{{ item.label }}</option>

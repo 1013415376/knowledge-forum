@@ -48,12 +48,14 @@ public class AdminPostService {
     private final AdminPostMapper adminPostMapper;
     private final UserMapper userMapper;
     private final PostCacheService postCacheService;
+    private final PostSearchService postSearchService;
 
     public AdminPostService(AdminPostMapper adminPostMapper, UserMapper userMapper,
-                            PostCacheService postCacheService) {
+                            PostCacheService postCacheService, PostSearchService postSearchService) {
         this.adminPostMapper = adminPostMapper;
         this.userMapper = userMapper;
         this.postCacheService = postCacheService;
+        this.postSearchService = postSearchService;
     }
 
     public AdminPostStatsVO stats() {
@@ -117,6 +119,8 @@ public class AdminPostService {
         }
         // 详情缓存包含 pinned 与可见性；置顶/取消置顶/上下架都会改变公开响应，必须统一失效。
         postCacheService.evict(id);
+        // 置顶影响搜索结果排序，下架需要立刻从索引移除；indexPost 会按最新数据库状态决定写入或删除。
+        postSearchService.indexPost(id);
         return loadAdminView(id);
     }
 
@@ -129,6 +133,7 @@ public class AdminPostService {
         }
         adminPostMapper.softDelete(id);
         postCacheService.evict(id);
+        postSearchService.deletePost(id);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -141,6 +146,7 @@ public class AdminPostService {
         adminPostMapper.restore(id);
         // 若它原本处于下架状态，恢复后仍保持 hidden=1，不会因恢复而绕过管理员的治理决定。
         postCacheService.evict(id);
+        postSearchService.indexPost(id);
         return loadAdminView(id);
     }
 

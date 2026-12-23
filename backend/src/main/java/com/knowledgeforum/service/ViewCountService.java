@@ -19,7 +19,7 @@ import java.util.Set;
  *       记录尚未落库的浏览量增量（该 key 不设置 TTL）；</li>
  *   <li>同时把帖子 id 加入集合 {@code forum:post:views:dirty}，作为待落库名单。</li>
  *   <li>定时任务（{@code ViewCountSyncTask}）调用 {@link #syncViews()}，逐条读取增量、累加回
- *       forum_post.view_count，清理帖子详情缓存，再删除 Redis 计数 key 与 dirty 标记。</li>
+ *       forum_post.view_count，清理帖子详情缓存，删除已落库的 Redis 增量与 dirty 标记，再刷新搜索索引中的 viewCount。</li>
  * </ul>
  *
  * <p>关键点/注意：
@@ -30,6 +30,8 @@ import java.util.Set;
  *       数据库更新失败时保留 key 与 dirty 标记，下个周期重试，因此这里是“至少一次”累加语义
  *       （若数据库成功但清理 key 失败，下轮可能重复累加）。</li>
  *   <li>多实例部署时 {@link #syncViews()} 没有分布式锁，同一批增量可能被多个实例并发处理，需要额外控制。</li>
+ *   <li>{@link PostSearchService#indexPost(Long)} 吞掉搜索侧异常，ES 故障不会使浏览量落库失败或重复累加；
+ *       ES 中的 viewCount 始终是已落库值，不包含仍留在 Redis 的待落库增量。</li>
  * </ul>
  */
 @Service
@@ -45,12 +47,14 @@ public class ViewCountService {
     private final StringRedisTemplate redisTemplate;
     private final PostMapper postMapper;
     private final PostCacheService postCacheService;
+    private final PostSearchService postSearchService;
 
     public ViewCountService(StringRedisTemplate redisTemplate, PostMapper postMapper,
-                            PostCacheService postCacheService) {
+                            PostCacheService postCacheService, PostSearchService postSearchService) {
         this.redisTemplate = redisTemplate;
         this.postMapper = postMapper;
         this.postCacheService = postCacheService;
+        this.postSearchService = postSearchService;
     }
 
     /**
@@ -143,6 +147,7 @@ public class ViewCountService {
                 continue;
             }
             String viewKey = VIEW_KEY_PREFIX + postId;
+            boolean refreshSearch = false;
             try {
                 String value = redisTemplate.opsForValue().get(viewKey);
                 long delta = (value == null || value.isBlank()) ? 0L : Long.parseLong(value.trim());
@@ -153,6 +158,7 @@ public class ViewCountService {
                             .setSql("view_count = view_count + " + delta));
                     // 落库后清理帖子详情缓存，避免缓存中仍是旧的浏览量基础值
                     postCacheService.evict(postId);
+                    refreshSearch = rows > 0;
                     syncedPosts++;
                     syncedViews += delta;
                     log.debug("浏览量落库：postId={}，+{}，数据库更新行数={}", postId, delta, rows);
@@ -165,6 +171,11 @@ public class ViewCountService {
             // 先 get 后 delete；最后移除 dirty 标记
             redisTemplate.delete(viewKey);
             redisTemplate.opsForSet().remove(DIRTY_KEY, member);
+            if (refreshSearch) {
+                // 清理已落库增量后才刷新 ES：views 排序使用新的 viewCount，同时避免 ES 慢请求/进程中断把
+                // “已更新数据库、未删 Redis 增量”的重复累加窗口拉长。ES 异常由 indexPost 自行吞掉。
+                postSearchService.indexPost(postId);
+            }
         }
         if (syncedPosts > 0) {
             log.info("浏览量定时落库完成：{} 篇帖子，共 {} 次浏览", syncedPosts, syncedViews);

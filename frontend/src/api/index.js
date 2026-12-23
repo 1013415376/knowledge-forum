@@ -21,6 +21,12 @@ export const postApi = {
    * @param {{page?:number,size?:number,category?:string,keyword?:string,sort?:string}} params
    */
   list: (params = {}, config = {}) => http.get('/posts', { params, ...config }),
+  /**
+   * 关注动态：当前登录用户所关注的创作者发布的公开帖子（需要登录）
+   * 返回结构与 list 完全相同；参数支持 page/size/sort(latest|hot|views)/category，不支持关键词。
+   * @param {{page?:number,size?:number,category?:string,sort?:string}} params
+   */
+  following: (params = {}, config = {}) => http.get('/posts/following', { params, ...config }),
   /** 分类列表 */
   categories: (config = {}) => http.get('/posts/categories', { silent: true, ...config }),
   /** 帖子详情（带登录态时返回 liked） */
@@ -33,6 +39,51 @@ export const postApi = {
   remove: (id) => http.delete(`/posts/${id}`),
   /** 点赞 / 取消点赞（切换） */
   toggleLike: (id) => http.post(`/posts/${id}/like`, null, { silent: true }),
+  /** 收藏 / 取消收藏（切换），返回最新状态与收藏数 */
+  toggleFavorite: (id) => http.post(`/posts/${id}/favorite`, null, { silent: true }),
+}
+
+/* ---------------- 用户主页与个人中心 ---------------- */
+export const userApi = {
+  /** 公开用户资料、内容统计及当前用户是否已关注 */
+  profile: (id, config = {}) => http.get(`/users/${id}`, config),
+  /** 该用户已发布且未下架的帖子 */
+  posts: (id, params = {}, config = {}) => http.get(`/users/${id}/posts`, { params, ...config }),
+  followers: (id, params = {}) => http.get(`/users/${id}/followers`, { params }),
+  following: (id, params = {}) => http.get(`/users/${id}/following`, { params }),
+  /** 关注 / 取消关注（切换） */
+  toggleFollow: (id) => http.post(`/users/${id}/follow`, null, { silent: true }),
+  me: (config = {}) => http.get('/me/profile', config),
+  updateMe: (payload) => http.put('/me/profile', payload, { silent: true }),
+  myPosts: (params = {}, config = {}) => http.get('/me/posts', { params, ...config }),
+  myComments: (params = {}, config = {}) => http.get('/me/comments', { params, ...config }),
+  myLikes: (params = {}, config = {}) => http.get('/me/likes', { params, ...config }),
+  myFavorites: (params = {}, config = {}) => http.get('/me/favorites', { params, ...config }),
+  myHistory: (params = {}, config = {}) => http.get('/me/history', { params, ...config }),
+}
+
+/* ---------------- 草稿箱 ---------------- */
+export const draftApi = {
+  list: (config = {}) => http.get('/drafts', { silent: true, ...config }),
+  get: (id) => http.get(`/drafts/${id}`, { silent: true }),
+  create: (payload) => http.post('/drafts', payload, { silent: true }),
+  update: (id, payload) => http.put(`/drafts/${id}`, payload, { silent: true }),
+  remove: (id) => http.delete(`/drafts/${id}`, { silent: true }),
+}
+
+/* ---------------- 通知中心 ---------------- */
+export const notificationApi = {
+  list: (params = {}) => http.get('/notifications', { params, silent: true }),
+  unreadCount: (config = {}) => http.get('/notifications/unread-count', { silent: true, ...config }),
+  markRead: (id) => http.put(`/notifications/${id}/read`, null, { silent: true }),
+  markAllRead: () => http.put('/notifications/read-all', null, { silent: true }),
+  remove: (id) => http.delete(`/notifications/${id}`, { silent: true }),
+}
+
+/* ---------------- 举报 ---------------- */
+export const reportApi = {
+  create: (payload) => http.post('/reports', payload, { silent: true }),
+  mine: (params = {}) => http.get('/reports/mine', { params, silent: true }),
 }
 
 /* ---------------- 评论 ---------------- */
@@ -99,4 +150,9 @@ export const adminApi = {
   updateCategory: (id, payload) => http.put(`/admin/categories/${id}`, payload, { silent: true }),
   /** 删除未被任何帖子引用的分类；存在帖子或仅剩最后一个分类时后端拒绝 */
   removeCategory: (id) => http.delete(`/admin/categories/${id}`, { silent: true }),
+  /** 举报处理队列，status 默认 PENDING，可传 ALL 查看全部 */
+  reports: (params = {}, config = {}) => http.get('/admin/reports', { params, silent: true, ...config }),
+  reportStats: (config = {}) => http.get('/admin/reports/stats', { silent: true, ...config }),
+  /** action: DELETE 下架/删除被举报内容；DISMISS 驳回举报 */
+  handleReport: (id, payload) => http.put(`/admin/reports/${id}/handle`, payload, { silent: true }),
 }

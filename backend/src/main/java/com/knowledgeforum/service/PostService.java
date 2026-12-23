@@ -76,16 +76,23 @@ public class PostService {
     private final PostCacheService postCacheService;
     private final ViewCountService viewCountService;
     private final CategoryService categoryService;
+    private final UserSocialService userSocialService;
+    private final NotificationService notificationService;
+    private final PostSearchService postSearchService;
 
     public PostService(PostMapper postMapper, UserMapper userMapper, PostLikeMapper postLikeMapper,
                        PostCacheService postCacheService, ViewCountService viewCountService,
-                       CategoryService categoryService) {
+                       CategoryService categoryService, UserSocialService userSocialService,
+                       NotificationService notificationService, PostSearchService postSearchService) {
         this.postMapper = postMapper;
         this.userMapper = userMapper;
         this.postLikeMapper = postLikeMapper;
         this.postCacheService = postCacheService;
         this.viewCountService = viewCountService;
         this.categoryService = categoryService;
+        this.userSocialService = userSocialService;
+        this.notificationService = notificationService;
+        this.postSearchService = postSearchService;
     }
 
     /**
@@ -108,15 +115,17 @@ public class PostService {
         // 收敛分页参数，防止负数页或超大页拖垮查询
         int safePage = Math.max(1, page);
         int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
-
-        LambdaQueryWrapper<Post> wrapper = new LambdaQueryWrapper<>();
-        // 下架与逻辑删除是两种独立状态：前者可恢复展示，后者进入回收站。公开列表只展示正常上架内容。
-        wrapper.eq(Post::getHidden, false);
-        String categoryFilter = category == null ? "" : category.trim();
-        if (!categoryFilter.isEmpty() && !ALL_CATEGORY.equals(categoryFilter)) {
-            wrapper.eq(Post::getCategory, categoryFilter);
-        }
         String kw = keyword == null ? "" : keyword.trim();
+        // 关键词查询优先走 ES 获得相关度与中文分词；ES 故障/索引未就绪返回 null，继续原有数据库 LIKE。
+        if (!kw.isEmpty()) {
+            PageResult<PostListVO> semanticOrFullText = postSearchService.search(safePage, safeSize, category, kw, sort);
+            if (semanticOrFullText != null) {
+                return semanticOrFullText;
+            }
+        }
+
+        // 可见性/分类条件与关注流共用同一工厂，避免两个公开入口的可见性口径漂移。
+        LambdaQueryWrapper<Post> wrapper = publicVisibleWrapper(category);
         if (!kw.isEmpty()) {
             // 用 and(...) 把 OR 条件整体包起来，避免与后续其他过滤条件组合时优先级出错
             wrapper.and(w -> w.like(Post::getTitle, kw)
@@ -127,8 +136,104 @@ public class PostService {
         // 统计总数时排序与 LIMIT 尚未加入，条件与后续列表查询一致
         long total = postMapper.selectCount(wrapper);
 
+        // 置顶优先再按 sort 排序，规则与关注流共用（见 applyPublicListOrder）。
+        applyPublicListOrder(wrapper, sort);
+        long offset = (long) (safePage - 1) * safeSize;
+        // 手写 LIMIT 分页；offset 用 long 计算避免超大页码时 int 溢出
+        wrapper.last("LIMIT " + offset + ", " + safeSize);
+
+        // 总数为 0 时无需再查列表（同时避免执行无意义的 SQL）
+        List<Post> posts = total == 0 ? Collections.emptyList() : postMapper.selectList(wrapper);
+        if (posts == null || posts.isEmpty()) {
+            return new PageResult<>(Collections.emptyList(), total, safePage, safeSize);
+        }
+
+        // 批量回填作者并组装卡片（与关注流共用 toListVOs）。
+        return new PageResult<>(toListVOs(posts), total, safePage, safeSize);
+    }
+
+    /**
+     * 分页查询“关注流”：当前登录用户关注的作者发布的公开有效帖子（未下架、未删除）。
+     *
+     * <p>过滤口径：作者必须是当前用户关注的人（forum_user_follow.follower_id = 当前用户），
+     * 并显式排除当前用户自己的帖子——正常业务路径下 toggleFollow 已禁止自关注，这里再排除一次，
+     * 即使关系表存在异常的“自关注”行，也不会把自己的帖子混进关注流。可见性只取未下架帖子，
+     * 逻辑删除由 @TableLogic 自动过滤 deleted=1；category 为空、空白或“全部”不过滤，否则精确匹配。</p>
+     *
+     * <p>排序与首页公开列表完全共用 applyPublicListOrder：置顶优先，其后 latest（默认，发布时间倒序）、
+     * hot（点赞数、评论数、浏览量、id 依次倒序）、views（浏览量、id 依次倒序），未知排序值回退 latest。
+     * 分页沿用公开列表规则：page 至少为 1，size 收敛到 1~50；先 COUNT 再手写 LIMIT，total/pages 口径正确。
+     * 无关注或没有匹配帖子时返回 records=[]、total=0、pages=0。卡片复用 PostCacheService.toListVO，
+     * 作者一次性批量加载；viewCount 与公开列表一致取帖子表数值（不叠加 Redis 详情浏览器增量）。</p>
+     *
+     * @param page     页码，从 1 开始，非法值按 1 处理
+     * @param size     每页条数，越界时收敛到 1~50
+     * @param category 分类精确过滤，可为空、空白或“全部”（不过滤）
+     * @param sort     排序方式：latest / hot / views，未知值回退 latest
+     * @param userId   当前登录用户 ID（关注者），由 Controller 通过 UserContext.requireUserId() 取得；为空抛 401
+     * @return 关注流分页结果，记录为公开列表同口径的 PostListVO
+     * @throws BusinessException 401 未登录（Controller 已先行校验，此处为 Service 层兜底）
+     */
+    public PageResult<PostListVO> listFollowing(int page, int size, String category, String sort, Long userId) {
+        if (userId == null) {
+            throw new BusinessException(401, "请先登录");
+        }
+        int safePage = Math.max(1, page);
+        int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
+
+        // 计数与取页各用独立的 wrapper：取页 wrapper 会追加 ORDER BY / LIMIT，不能与计数共用同一可变对象。
+        LambdaQueryWrapper<Post> countWrapper = followingVisibleWrapper(userId, category);
+        Long totalObj = postMapper.selectCount(countWrapper);
+        long total = totalObj == null ? 0L : totalObj;
+        // 未关注任何人时子查询结果为空、COUNT 为 0；没有匹配帖子也走这里，直接返回规范空页，不再查列表与作者。
+        if (total == 0L) {
+            return new PageResult<>(Collections.emptyList(), 0L, safePage, safeSize);
+        }
+
+        LambdaQueryWrapper<Post> listWrapper = followingVisibleWrapper(userId, category);
+        applyPublicListOrder(listWrapper, sort);
+        long offset = (long) (safePage - 1) * safeSize;
+        // 手写 LIMIT 分页；offset 用 long 计算避免超大页码时 int 溢出（与公开列表一致）。
+        listWrapper.last("LIMIT " + offset + ", " + safeSize);
+        List<Post> posts = postMapper.selectList(listWrapper);
+        return new PageResult<>(toListVOs(posts == null ? Collections.emptyList() : posts), total, safePage, safeSize);
+    }
+
+    /**
+     * 关注流的过滤条件：公开可见性/分类（与首页相同）+ 作者是当前用户关注的人 + 显式排除自己。
+     *
+     * <p>“关注了谁”用 IN 子查询下推到数据库，由 forum_user_follow.follower_id = 当前用户 得到 followee_id，
+     * 不把关注列表取回应用层，也避免超长 IN 列表；当前用户 ID 通过 {0} 占位符绑定为 SQL 参数而不是字符串拼接，
+     * 不存在注入面。逻辑删除条件 deleted = 0 由 MyBatis-Plus 的 @TableLogic 在 selectCount/selectList 时自动追加。</p>
+     */
+    private LambdaQueryWrapper<Post> followingVisibleWrapper(Long userId, String category) {
+        return publicVisibleWrapper(category)
+                .ne(Post::getUserId, userId)
+                .apply("user_id IN (SELECT followee_id FROM forum_user_follow WHERE follower_id = {0})", userId);
+    }
+
+    /**
+     * 公开列表（首页与关注流）共用的过滤条件：始终只取未下架帖子；category 为空、空白或“全部”不过滤，
+     * 否则按分类名精确匹配（eq，不是 like）。逻辑删除由 @TableLogic 自动追加 deleted=0，无需在这里重复写。
+     */
+    private LambdaQueryWrapper<Post> publicVisibleWrapper(String category) {
+        LambdaQueryWrapper<Post> wrapper = new LambdaQueryWrapper<>();
+        // 下架与逻辑删除是两种独立状态：前者可恢复展示，后者进入回收站。公开列表只展示正常上架内容。
+        wrapper.eq(Post::getHidden, false);
+        String categoryFilter = category == null ? "" : category.trim();
+        if (!categoryFilter.isEmpty() && !ALL_CATEGORY.equals(categoryFilter)) {
+            wrapper.eq(Post::getCategory, categoryFilter);
+        }
+        return wrapper;
+    }
+
+    /**
+     * 公开列表（首页与关注流）共用的排序：置顶优先于用户选择的热度/时间排序，让管理员推荐内容稳定出现在第一页顶部。
+     * latest（默认）按发布时间倒序、id 倒序；hot 按点赞数、评论数、浏览量、id 依次倒序；
+     * views 按浏览量、id 依次倒序；未知排序值统一回退 latest。每个分支都以 id 倒序收尾保证翻页顺序稳定。
+     */
+    private void applyPublicListOrder(LambdaQueryWrapper<Post> wrapper, String sort) {
         String sortKey = sort == null ? "" : sort.trim().toLowerCase(Locale.ROOT);
-        // 置顶优先于用户选择的热度/时间排序，让管理员推荐内容稳定出现在第一页顶部。
         wrapper.orderByDesc(Post::getPinned);
         switch (sortKey) {
             case "hot":
@@ -147,17 +252,17 @@ public class PostService {
                         .orderByDesc(Post::getId);
                 break;
         }
-        long offset = (long) (safePage - 1) * safeSize;
-        // 手写 LIMIT 分页；offset 用 long 计算避免超大页码时 int 溢出
-        wrapper.last("LIMIT " + offset + ", " + safeSize);
+    }
 
-        // 总数为 0 时无需再查列表（同时避免执行无意义的 SQL）
-        List<Post> posts = total == 0 ? Collections.emptyList() : postMapper.selectList(wrapper);
+    /**
+     * 把帖子实体按顺序批量转换为列表卡片：作者信息一次 selectBatchIds 取回（避免 N+1），
+     * 再复用 PostCacheService.toListVO 组装摘要、分类、置顶、计数与未知作者兜底，保证与首页卡片字段一致。
+     * viewCount 使用帖子表数值（与公开列表相同口径，不叠加 Redis 待落库的详情浏览器增量）。
+     */
+    private List<PostListVO> toListVOs(List<Post> posts) {
         if (posts == null || posts.isEmpty()) {
-            return new PageResult<>(Collections.emptyList(), total, safePage, safeSize);
+            return Collections.emptyList();
         }
-
-        // 列表 author 批量查询组装
         Set<Long> userIds = new LinkedHashSet<>();
         for (Post post : posts) {
             if (post.getUserId() != null) {
@@ -177,7 +282,7 @@ public class PostService {
         for (Post post : posts) {
             records.add(PostCacheService.toListVO(post, authorMap.get(post.getUserId())));
         }
-        return new PageResult<>(records, total, safePage, safeSize);
+        return records;
     }
 
     /**
@@ -208,8 +313,16 @@ public class PostService {
         UserVO current = UserContext.get();
         if (current != null && current.getId() != null) {
             detail.setLiked(isLikedBy(id, current.getId()));
+            userSocialService.recordView(id, current.getId());
+            detail.setFavorited(userSocialService.isFavorited(id, current.getId()));
         } else {
             detail.setLiked(Boolean.FALSE);
+            detail.setFavorited(Boolean.FALSE);
+        }
+        // 收藏数和点赞/历史一样是用户维度状态，不写进公共缓存；收藏数会随其他用户操作变化，响应前实时读取。
+        detail.setFavoriteCount(userSocialService.favoriteCount(id));
+        if (detail.getContentFormat() == null) {
+            detail.setContentFormat("PLAIN");
         }
         return detail;
     }
@@ -239,10 +352,13 @@ public class PostService {
         post.setCreatedAt(now);
         post.setUpdatedAt(now);
         postMapper.insert(post);
+        postSearchService.indexPost(post.getId());
 
         User author = userMapper.selectById(userId);
         PostDetailVO detail = PostCacheService.toDetailVO(post, UserVO.from(author));
         detail.setLiked(Boolean.FALSE);
+        detail.setFavorited(Boolean.FALSE);
+        detail.setFavoriteCount(0L);
         return detail;
     }
 
@@ -270,17 +386,22 @@ public class PostService {
         // 只构造要更新的内容字段，不设置计数字段，避免覆盖并发变化的统计值
         Post toUpdate = new Post();
         toUpdate.setId(id);
+        // 旧客户端不传格式时保留原帖格式，避免一次普通纠错把 Markdown 内容降级为纯文本源码。
+        toUpdate.setContentFormat(existing.getContentFormat());
         applyRequest(toUpdate, request);
         toUpdate.setUpdatedAt(LocalDateTime.now());
         postMapper.updateById(toUpdate);
 
         postCacheService.evict(id);
+        postSearchService.indexPost(id);
         // 重新读取最新基础详情（同时写回缓存）
         PostDetailVO detail = postCacheService.getPostDetail(id);
         if (detail == null) {
             throw new BusinessException(404, "帖子不存在或已被删除");
         }
         detail.setLiked(isLikedBy(id, userId));
+        detail.setFavorited(userSocialService.isFavorited(id, userId));
+        detail.setFavoriteCount(userSocialService.favoriteCount(id));
         return detail;
     }
 
@@ -307,6 +428,8 @@ public class PostService {
         // deleteById 触发 @TableLogic 逻辑删除（更新 deleted 标记）
         postMapper.deleteById(id);
         postCacheService.evict(id);
+        // 下架/删除内容绝不能继续出现在搜索索引里；失败由搜索服务吞掉，不回滚已提交的帖子写操作。
+        postSearchService.deletePost(id);
     }
 
     /**
@@ -332,6 +455,8 @@ public class PostService {
                 .eq(PostLike::getUserId, userId));
 
         boolean liked;
+        boolean inserted = false;
+        boolean removed = false;
         if (existing != null) {
             // 取消点赞：只有确实删除了一行才减计数
             int deleted = postLikeMapper.delete(new LambdaQueryWrapper<PostLike>()
@@ -339,6 +464,7 @@ public class PostService {
                     .eq(PostLike::getUserId, userId));
             liked = false;
             if (deleted > 0) {
+                removed = true;
                 postMapper.update(null, new LambdaUpdateWrapper<Post>()
                         .eq(Post::getId, id)
                         .setSql("like_count = GREATEST(like_count - 1, 0)"));
@@ -348,7 +474,6 @@ public class PostService {
             like.setPostId(id);
             like.setUserId(userId);
             like.setCreatedAt(LocalDateTime.now());
-            boolean inserted;
             try {
                 inserted = postLikeMapper.insert(like) > 0;
             } catch (DuplicateKeyException e) {
@@ -363,6 +488,12 @@ public class PostService {
             }
         }
         postCacheService.evict(id);
+        postSearchService.indexPost(id);
+        if (liked && inserted) {
+            notificationService.notifyLike(post.getUserId(), userId, id);
+        } else if (!liked && removed) {
+            notificationService.removeLikeNotification(post.getUserId(), userId, id);
+        }
 
         // 返回数据库最新点赞数，保证与本次事务内的计数变更一致
         Post latest = postMapper.selectById(id);
@@ -388,6 +519,12 @@ public class PostService {
         post.setSummary(request.getSummary() == null ? "" : request.getSummary());
         // 正文保留原始换行与空白
         post.setContent(request.getContent() == null ? "" : request.getContent());
+        if (request.getContentFormat() != null && !request.getContentFormat().isBlank()) {
+            post.setContentFormat(request.getContentFormat().trim().toUpperCase(Locale.ROOT));
+        } else if (post.getContentFormat() == null || post.getContentFormat().isBlank()) {
+            // 只有新帖或没有历史值的记录才落到 PLAIN；编辑时调用方已先带入原格式。
+            post.setContentFormat("PLAIN");
+        }
         post.setCategory(categoryService.requireAssignable(request.getCategory()));
         post.setVideoUrl(request.getVideoUrl() == null ? "" : request.getVideoUrl().trim());
         post.setCoverUrl(request.getCoverUrl() == null ? "" : request.getCoverUrl().trim());

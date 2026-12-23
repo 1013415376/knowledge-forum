@@ -59,9 +59,16 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         // 仅这两个认证入口可以匿名访问；其余 /api/** 不采用“默认公开再靠方法拦截”的旧模型。
                         .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register").permitAll()
+                        // 关注流是登录用户的个性化列表，而它的路径恰好会被下面公开 GET 的 /api/posts/* 通配覆盖，
+                        // 因此必须在这里先声明仅 ROLE_USER（规则按声明顺序匹配），否则匿名请求会被 permitAll 提前放行。
+                        // Controller 内的 UserContext.requireUserId() 仍作为纵深防御保留。
+                        .requestMatchers(HttpMethod.GET, "/api/posts/following").hasRole("USER")
                         // 游客可读范围逐条列出，新增管理或写接口不会因为漏配而意外公开。
                         .requestMatchers(HttpMethod.GET, "/api/posts", "/api/posts/categories",
                                 "/api/posts/*", "/api/posts/*/comments").permitAll()
+                        // 个人主页、粉丝/关注列表是公开只读资料；关注切换、个人中心与通知仍需登录。
+                        .requestMatchers(HttpMethod.GET, "/api/users/*", "/api/users/*/posts",
+                                "/api/users/*/followers", "/api/users/*/following").permitAll()
                         // 上传后的媒体通过普通 img/video 标签加载，不能附带 Authorization，所以只开放只读方法。
                         .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/uploads/**").permitAll()

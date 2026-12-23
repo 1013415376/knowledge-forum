@@ -4,7 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import PostCard from '../components/PostCard.vue'
 import SkeletonCard from '../components/SkeletonCard.vue'
-import { postApi } from '../api'
+import { postApi, userApi } from '../api'
+import { auth, isLoggedIn } from '../store/auth'
+import { showToast } from '../store/toast'
 import {
   categories,
   categoryEmoji,
@@ -22,6 +24,8 @@ const SORT_OPTIONS = [
   { value: 'hot', label: '最热', icon: 'flame' },
   { value: 'views', label: '最多浏览', icon: 'eye' },
 ]
+// 相关度只对关键词搜索有意义；普通分类浏览仍保留原来的三种时间/热度排序。
+const SEARCH_SORT_OPTIONS = [{ value: 'relevance', label: '相关度', icon: 'search' }, ...SORT_OPTIONS]
 
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +37,10 @@ const currentPage = ref(1)
 const currentSort = ref('latest')
 const currentCategory = ref('全部')
 const currentKeyword = ref('')
+/** 内容来源：'all' 全部帖子（发现）｜'following' 关注动态（需登录，仅展示已关注创作者的公开帖子） */
+const currentFeed = ref('all')
+/** 关注流为空时的原因：'' 未知/通用｜'no-following' 还没关注任何人｜'no-posts' 关注的人暂未发布公开帖 */
+const followingEmptyReason = ref('')
 const loading = ref(true)
 const errorMessage = ref('')
 
@@ -45,6 +53,7 @@ const moreOpen = ref(false)
 const moreQuery = ref('')
 
 let requestId = 0
+let emptyReasonSeq = 0
 
 function asString(value) {
   if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0] : ''
@@ -58,41 +67,73 @@ function parsePage(value) {
 
 function parseSort(value) {
   const sort = asString(value)
-  return SORT_OPTIONS.some((item) => item.value === sort) ? sort : 'latest'
+  const allowed = currentKeyword.value ? SEARCH_SORT_OPTIONS : SORT_OPTIONS
+  return allowed.some((item) => item.value === sort) ? sort : 'latest'
 }
 
-/** 构建简洁的首页 query（默认值不写入地址栏） */
+/** 构建简洁的首页 query（默认值不写入地址栏）；仅关注流会带上 feed=following 标记 */
 function buildQuery(overrides = {}) {
   const next = {
     q: overrides.q !== undefined ? overrides.q : currentKeyword.value,
     category: overrides.category !== undefined ? overrides.category : currentCategory.value,
     sort: overrides.sort !== undefined ? overrides.sort : currentSort.value,
     page: overrides.page !== undefined ? overrides.page : 1,
+    feed: overrides.feed !== undefined ? overrides.feed : currentFeed.value,
   }
   const query = {}
   const q = String(next.q || '').trim()
   if (q) query.q = q
   if (next.category && next.category !== '全部') query.category = next.category
-  if (next.sort && next.sort !== 'latest') query.sort = next.sort
+  // 清除关键词时不能让 URL 残留 relevance，否则切回普通首页会得到无效排序。
+  const sort = q ? next.sort : (next.sort === 'relevance' ? 'latest' : next.sort)
+  if (sort && sort !== 'latest') query.sort = sort
   const page = Number(next.page) || 1
   if (page > 1) query.page = String(page)
+  // 关注流接口不支持关键词：带关键词时一律回到全部帖子搜索，避免在关注流里“搜不到”全站内容。
+  if (next.feed === 'following' && !q) query.feed = 'following'
   return query
 }
 
 function syncFromRoute() {
   const query = route.query
-  currentKeyword.value = asString(query.q).trim()
+  const rawKeyword = asString(query.q).trim()
+  // 关注流只对已登录用户且没有关键词时生效；游客或搜索场景都回落到全部帖子。
+  currentFeed.value = asString(query.feed) === 'following' && isLoggedIn.value && !rawKeyword ? 'following' : 'all'
+  currentKeyword.value = currentFeed.value === 'following' ? '' : rawKeyword
   currentCategory.value = asString(query.category).trim() || '全部'
   currentSort.value = parseSort(query.sort)
   currentPage.value = parsePage(query.page)
   keywordInput.value = currentKeyword.value
 }
 
+/**
+ * 关注流为空时再判断是“还没关注任何人”还是“关注的人暂未发布公开帖”，只影响空态文案。
+ * 探测失败时保持通用文案，不把空列表变成错误状态。
+ */
+async function detectFollowingEmptyReason(id, seq) {
+  try {
+    const data = await userApi.me({ silent: true })
+    if (id !== requestId || seq !== emptyReasonSeq) return
+    const raw = data ? data.followingCount : undefined
+    if (raw === null || raw === undefined) return
+    const count = Number(raw)
+    if (!Number.isFinite(count)) return
+    followingEmptyReason.value = count === 0 ? 'no-following' : 'no-posts'
+  } catch (e) {
+    // 仅用于更贴切的空态措辞，失败时保留通用文案。
+  }
+}
+
 async function loadPosts() {
   const id = ++requestId
   loading.value = true
   errorMessage.value = ''
+  // 每次加载都让上一轮的空态原因探测失效，避免旧请求把新列表状态写成过期的空态文案。
+  emptyReasonSeq += 1
+  const reasonSeq = emptyReasonSeq
+  followingEmptyReason.value = ''
   try {
+    const following = currentFeed.value === 'following'
     const params = {
       page: currentPage.value,
       size: PAGE_SIZE,
@@ -100,10 +141,16 @@ async function loadPosts() {
     if (currentCategory.value && currentCategory.value !== '全部') {
       params.category = currentCategory.value
     }
-    if (currentKeyword.value) params.keyword = currentKeyword.value
-    if (currentSort.value) params.sort = currentSort.value
-
-    const data = await postApi.list(params, { silent: true })
+    let data
+    if (following) {
+      // 关注流参数透传 page/size/sort/category；相关度只属于全站关键词搜索，不发给关注流。
+      params.sort = currentSort.value === 'relevance' ? 'latest' : currentSort.value
+      data = await postApi.following(params, { silent: true })
+    } else {
+      if (currentKeyword.value) params.keyword = currentKeyword.value
+      if (currentSort.value) params.sort = currentSort.value
+      data = await postApi.list(params, { silent: true })
+    }
     if (id !== requestId) return
     const records = data && Array.isArray(data.records) ? data.records : []
     const totalCount = Number(data && data.total) || 0
@@ -114,6 +161,14 @@ async function loadPosts() {
     // 页码越界（例如手动修改地址栏）时回退到最后一页
     if (totalPages > 0 && currentPage.value > totalPages) {
       router.replace({ path: '/', query: buildQuery({ page: totalPages }) })
+    }
+    if (
+      following &&
+      records.length === 0 &&
+      currentPage.value === 1 &&
+      currentCategory.value === '全部'
+    ) {
+      detectFollowingEmptyReason(id, reasonSeq)
     }
   } catch (error) {
     if (id !== requestId) return
@@ -143,7 +198,10 @@ function scrollToList() {
 function submitSearch() {
   const q = keywordInput.value.trim()
   if (q === currentKeyword.value && currentPage.value === 1) return
-  router.push({ path: '/', query: buildQuery({ q, page: 1 }) })
+  // 新关键词首次检索优先看相关度；用户随后仍可手动切到最新/最热/最多浏览。
+  // 只刷新同一关键词的页码或重复提交时保留当前排序，避免覆盖用户选择。
+  const sort = q && q !== currentKeyword.value ? 'relevance' : currentSort.value
+  router.push({ path: '/', query: buildQuery({ q, page: 1, sort }) })
 }
 
 function selectCategory(name) {
@@ -185,6 +243,29 @@ function selectSort(sort) {
   router.push({ path: '/', query: buildQuery({ sort, page: 1 }) })
 }
 
+/** 游客点击「关注动态」：明确提示登录，并带上登录后的回跳地址（登录成功直接进入关注流）。 */
+function promptFollowingLogin() {
+  showToast('登录后即可查看关注动态', 'info')
+  const target = buildQuery({ feed: 'following', q: '', page: 1 })
+  const search = new URLSearchParams(target).toString()
+  router.push({ path: '/login', query: { redirect: search ? `/?${search}` : '/' } })
+}
+
+/**
+ * 切换内容来源（发现 / 关注动态）。
+ * 切换后回到第一页；关注流不支持关键词，因此进入时清空搜索词；保留当前分类与排序。
+ */
+function selectFeed(mode) {
+  if (mode === 'following' && !isLoggedIn.value) {
+    promptFollowingLogin()
+    return
+  }
+  if (mode === currentFeed.value) return
+  closeMoreMenu()
+  keywordInput.value = ''
+  router.push({ path: '/', query: buildQuery({ feed: mode, q: '', page: 1 }) })
+}
+
 function goPage(page) {
   const target = Number(page)
   if (!Number.isInteger(target) || target < 1 || target > pages.value || target === currentPage.value) return
@@ -202,6 +283,8 @@ function clearFilters() {
   keywordInput.value = ''
   router.push({ path: '/', query: {} })
 }
+
+const sortOptions = computed(() => (currentKeyword.value ? SEARCH_SORT_OPTIONS : SORT_OPTIONS))
 
 /** 生成分页按钮：1 … 4 5 6 … 20 */
 const pageItems = computed(() => {
@@ -224,10 +307,70 @@ const hasActiveFilter = computed(
   () => Boolean(currentKeyword.value) || currentCategory.value !== '全部' || currentSort.value !== 'latest'
 )
 
+const isFollowingFeed = computed(() => currentFeed.value === 'following')
+
 const resultSummary = computed(() => {
+  if (isFollowingFeed.value) {
+    return currentCategory.value === '全部'
+      ? '关注动态'
+      : `关注动态 · ${categoryEmoji(currentCategory.value)} ${currentCategory.value}`
+  }
   const label = currentCategory.value === '全部' ? '全部帖子' : `${categoryEmoji(currentCategory.value)} ${currentCategory.value}`
   return label
 })
+
+/**
+ * 关注流专属空态：优先区分“当前分类暂无关注动态”“还没关注任何人”“关注的人暂未发布公开帖”，
+ * 探测不到 followingCount 时回落到通用文案。primary 始终回到全部帖子，让用户有路可走。
+ */
+const followingEmptyInfo = computed(() => {
+  if (currentCategory.value !== '全部') {
+    return {
+      emoji: '🔭',
+      title: '这个分类下暂时没有关注动态',
+      desc: `你关注的创作者还没有在「${currentCategory.value}」分类发布公开内容。可以看看他们的其他动态，或者去浏览全部帖子发现更多内容。`,
+      primaryLabel: '去浏览全部帖子',
+      secondaryLabel: '查看关注的全部动态',
+      secondaryAction: 'all-categories',
+    }
+  }
+  if (followingEmptyReason.value === 'no-following') {
+    return {
+      emoji: '🤝',
+      title: '还没有关注任何创作者',
+      desc: '去发现你感兴趣的创作者，关注后他们的新分享会出现在这里。',
+      primaryLabel: '去发现更多内容',
+      secondaryLabel: '',
+      secondaryAction: '',
+    }
+  }
+  if (followingEmptyReason.value === 'no-posts') {
+    return {
+      emoji: '🌙',
+      title: '关注的人还没有公开分享',
+      desc: '你关注的创作者暂时没有发布公开帖子，过一会儿再来看看，或者去浏览全部帖子发现新内容。',
+      primaryLabel: '去浏览全部帖子',
+      secondaryLabel: '刷新关注动态',
+      secondaryAction: 'refresh',
+    }
+  }
+  return {
+    emoji: '🌱',
+    title: '关注动态暂时空空的',
+    desc: '你关注的人发布了新内容就会出现在这里；也可以去浏览全部帖子，发现更多有趣的创作者。',
+    primaryLabel: '去浏览全部帖子',
+    secondaryLabel: '刷新关注动态',
+    secondaryAction: 'refresh',
+  }
+})
+
+function runFollowingEmptySecondary() {
+  if (followingEmptyInfo.value.secondaryAction === 'refresh') {
+    loadPosts()
+  } else if (followingEmptyInfo.value.secondaryAction === 'all-categories') {
+    selectCategory('全部')
+  }
+}
 
 const persistentCategories = computed(() => categories.value.filter((item) => !item.isAll))
 
@@ -262,11 +405,20 @@ const searchedCategories = computed(() => {
 })
 
 watch(
-  () => [route.query.q, route.query.category, route.query.sort, route.query.page],
+  () => [route.query.q, route.query.category, route.query.sort, route.query.page, route.query.feed, auth.token],
   () => {
     if (route.path !== '/') return
     closeMoreMenu()
     syncFromRoute()
+    // 游客直接打开关注流链接（或退出登录后仍停在关注流链接），以及“关注流 + 关键词”的地址：
+    // 界面已回落到全部帖子，把地址栏也归一化（不带 feed）后再加载，避免 URL 与界面模式不一致。
+    if (asString(route.query.feed) === 'following' && currentFeed.value !== 'following') {
+      // 401 恢复会主动离开首页去登录；在跳转落定前别把完整回跳地址改写成普通列表。
+      if (auth.redirectingToLogin) return
+      if (!isLoggedIn.value) showToast('登录后即可查看关注动态', 'info')
+      router.replace({ path: '/', query: buildQuery({ feed: 'all', page: 1 }) })
+      return
+    }
     loadPosts()
   },
   { immediate: true }
@@ -279,6 +431,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // 卸载后丢弃仍在途中的帖子与空态探测响应。
+  requestId += 1
+  emptyReasonSeq += 1
   document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('keydown', onDocumentKeydown)
 })
@@ -340,6 +495,43 @@ onBeforeUnmount(() => {
     </section>
 
     <section ref="listAnchor" class="container browse">
+      <!-- 内容来源：发现（全部帖子） / 关注动态；关注流仍可与下方分类、排序、分页组合 -->
+      <div class="feed-bar">
+        <div class="feed-switch" role="group" aria-label="内容来源">
+          <button
+            type="button"
+            class="feed-tab"
+            :class="{ active: !isFollowingFeed }"
+            :aria-pressed="!isFollowingFeed"
+            title="浏览全部帖子"
+            @click="selectFeed('all')"
+          >
+            <AppIcon name="layers" :size="15" />
+            <span>发现</span>
+          </button>
+          <button
+            type="button"
+            class="feed-tab feed-tab-following"
+            :class="{ active: isFollowingFeed }"
+            :aria-pressed="isFollowingFeed"
+            :title="isLoggedIn ? '只看你关注的创作者发布的内容' : '登录后查看关注动态'"
+            @click="selectFeed('following')"
+          >
+            <AppIcon name="user" :size="15" />
+            <span>关注动态</span>
+            <span v-if="!isLoggedIn" class="feed-login-mark">登录</span>
+          </button>
+        </div>
+        <p v-if="isFollowingFeed" class="feed-note">
+          <AppIcon name="heart-filled" :size="14" />
+          <span>只看你关注的创作者发布的内容 · 搜索会查找全部帖子</span>
+          <button type="button" class="feed-exit" @click="selectFeed('all')">返回全部帖子</button>
+        </p>
+        <p v-else-if="!isLoggedIn" class="feed-note feed-note-muted">
+          登录后关注创作者，在这里只看他们的新动态
+        </p>
+      </div>
+
       <!-- 分类筛选：常用项直出，长尾分类进入可搜索面板 -->
       <div ref="categoryFilterRef" class="category-filter">
         <div class="category-bar" role="tablist" aria-label="按分类筛选">
@@ -457,7 +649,7 @@ onBeforeUnmount(() => {
           <h2 class="toolbar-title">{{ resultSummary }}</h2>
           <span class="toolbar-count">
             <template v-if="loading">正在加载…</template>
-            <template v-else>共 {{ total }} 篇分享</template>
+            <template v-else>共 {{ total }} 篇{{ isFollowingFeed ? '动态' : '分享' }}</template>
           </span>
           <span v-if="currentKeyword" class="keyword-pill">
             关键词：{{ currentKeyword }}
@@ -468,7 +660,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="sort-group" role="group" aria-label="排序方式">
           <button
-            v-for="option in SORT_OPTIONS"
+            v-for="option in sortOptions"
             :key="option.value"
             type="button"
             class="sort-btn"
@@ -490,7 +682,7 @@ onBeforeUnmount(() => {
       <!-- 错误状态 -->
       <div v-else-if="errorMessage" class="state-box card">
         <span class="state-emoji">😵</span>
-        <h3>内容加载失败</h3>
+        <h3>{{ isFollowingFeed ? '关注动态加载失败' : '内容加载失败' }}</h3>
         <p>{{ errorMessage }}</p>
         <div class="state-actions">
           <button type="button" class="btn btn-primary" @click="loadPosts">
@@ -502,23 +694,46 @@ onBeforeUnmount(() => {
 
       <!-- 空状态 -->
       <div v-else-if="posts.length === 0" class="state-box card">
-        <span class="state-emoji">{{ currentKeyword ? '🔍' : '🌱' }}</span>
-        <h3>{{ currentKeyword ? '没有找到相关的帖子' : '这里还是一片知识荒原' }}</h3>
-        <p v-if="currentKeyword">
-          没有找到包含「{{ currentKeyword }}」的内容，换个关键词试试，或者清除筛选看看全部帖子。
-        </p>
-        <p v-else>
-          还没有人分享内容，成为第一个点亮这里的人吧。
-        </p>
-        <div class="state-actions">
-          <button v-if="hasActiveFilter" type="button" class="btn btn-outline" @click="clearFilters">
-            查看全部帖子
-          </button>
-          <RouterLink to="/editor" class="btn btn-primary">
-            <AppIcon name="plus" :size="16" />
-            发布第一篇帖子
-          </RouterLink>
-        </div>
+        <!-- 关注流专属空态：区分未关注/暂未发布/分类无动态，始终提供回到全部帖子的出口 -->
+        <template v-if="isFollowingFeed">
+          <span class="state-emoji">{{ followingEmptyInfo.emoji }}</span>
+          <h3>{{ followingEmptyInfo.title }}</h3>
+          <p>{{ followingEmptyInfo.desc }}</p>
+          <div class="state-actions">
+            <button
+              v-if="followingEmptyInfo.secondaryLabel"
+              type="button"
+              class="btn btn-outline"
+              @click="runFollowingEmptySecondary"
+            >
+              <AppIcon :name="followingEmptyInfo.secondaryAction === 'refresh' ? 'restore' : 'layers'" :size="16" />
+              {{ followingEmptyInfo.secondaryLabel }}
+            </button>
+            <button type="button" class="btn btn-primary" @click="clearFilters">
+              <AppIcon name="sparkles" :size="16" />
+              {{ followingEmptyInfo.primaryLabel }}
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <span class="state-emoji">{{ currentKeyword ? '🔍' : '🌱' }}</span>
+          <h3>{{ currentKeyword ? '没有找到相关的帖子' : '这里还是一片知识荒原' }}</h3>
+          <p v-if="currentKeyword">
+            没有找到包含「{{ currentKeyword }}」的内容，换个关键词试试，或者清除筛选看看全部帖子。
+          </p>
+          <p v-else>
+            还没有人分享内容，成为第一个点亮这里的人吧。
+          </p>
+          <div class="state-actions">
+            <button v-if="hasActiveFilter" type="button" class="btn btn-outline" @click="clearFilters">
+              查看全部帖子
+            </button>
+            <RouterLink to="/editor" class="btn btn-primary">
+              <AppIcon name="plus" :size="16" />
+              发布第一篇帖子
+            </RouterLink>
+          </div>
+        </template>
       </div>
 
       <!-- 帖子网格 -->
@@ -770,6 +985,105 @@ onBeforeUnmount(() => {
 .browse {
   padding-top: 26px;
   scroll-margin-top: 84px;
+}
+
+/* ---------------- 内容来源（发现 / 关注动态） ---------------- */
+.feed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.feed-switch {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #eef1f7;
+}
+
+.feed-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background-color var(--transition), color var(--transition), box-shadow var(--transition);
+}
+
+.feed-tab:hover {
+  color: var(--color-primary);
+}
+
+.feed-tab.active {
+  background: #fff;
+  color: var(--color-primary-dark);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.1);
+}
+
+.feed-tab-following.active,
+.feed-tab-following.active:hover {
+  background: var(--gradient-brand);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(79, 70, 229, 0.26);
+}
+
+.feed-login-mark {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(79, 70, 229, 0.14);
+  color: inherit;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.feed-note {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--color-primary-dark);
+  font-size: 0.8rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.feed-note-muted {
+  color: var(--color-text-muted);
+}
+
+.feed-exit {
+  padding: 2px 10px;
+  border: 1px solid #c7d2fe;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--color-primary-dark);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background-color var(--transition), border-color var(--transition), color var(--transition);
+}
+
+.feed-exit:hover {
+  border-color: transparent;
+  background: var(--color-primary);
+  color: #fff;
 }
 
 .category-bar {
@@ -1324,6 +1638,24 @@ onBeforeUnmount(() => {
 
   .hero-quick {
     display: none;
+  }
+
+  .feed-bar {
+    margin-bottom: 10px;
+  }
+
+  .feed-switch {
+    width: 100%;
+  }
+
+  .feed-tab {
+    flex: 1;
+    padding: 9px 10px;
+  }
+
+  .feed-note {
+    width: 100%;
+    font-size: 0.76rem;
   }
 
   .category-more-panel {

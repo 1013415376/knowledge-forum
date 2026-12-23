@@ -71,6 +71,36 @@ public class PostController {
     }
 
     /**
+     * 查询“关注流”：当前登录用户关注的作者发布的公开有效帖子（未下架、未删除）。
+     *
+     * <p>请求：{@code GET /api/posts/following}。鉴权：必须登录且拥有 ROLE_USER；
+     * {@link com.knowledgeforum.config.SecurityConfig} 对该路径单独声明 hasRole("USER")，并且排在
+     * 公开的 {@code GET /api/posts/*} 通配规则之前，因此匿名请求在过滤器层就会被 401 拒绝；
+     * 方法内的 {@link UserContext#requireUserId()} 作为纵深防御，也防止将来规则顺序变化后匿名调用落到 Service。</p>
+     *
+     * <p>语义：只返回 forum_user_follow.follower_id = 当前用户 的 followee_id 所发布的帖子，且显式排除自己的帖子；
+     * 可见性、category 过滤、置顶与 sort 排序规则与首页公开列表完全一致（latest 默认 / hot / views），
+     * viewCount 也取公开列表同口径的帖子表数值。无关注或没有匹配帖子时返回 records=[]、total=0、pages=0。</p>
+     *
+     * @param page     页码，从 1 开始，默认 1；越界由 Service 纠正为不小于 1
+     * @param size     每页条数，默认 10；越界由 Service 收敛到 1-50
+     * @param category 分类精确过滤，可选；不传、空串或“全部”表示不过滤
+     * @param sort     排序方式，默认 latest；支持 latest（最新）、hot（点赞/评论/浏览综合）、views（浏览最多），
+     *                 其他值按 latest 处理
+     * @return 统一响应；{@code data} 为分页结果，记录为与公开列表同口径的 {@link PostListVO}
+     */
+    @GetMapping("/following")
+    public Result<PageResult<PostListVO>> following(
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "10") int size,
+            @RequestParam(value = "category", required = false) String category,
+            @RequestParam(value = "sort", defaultValue = "latest") String sort) {
+        // 未登录（匿名）在此抛 BusinessException(401)，由全局异常处理器写成 HTTP 401 + Result JSON。
+        Long userId = UserContext.requireUserId();
+        return Result.success(postService.listFollowing(page, size, category, sort, userId));
+    }
+
+    /**
      * 获取可选帖子分类列表。
      *
      * <p>请求：{@code GET /api/posts/categories}。鉴权：公开接口。</p>

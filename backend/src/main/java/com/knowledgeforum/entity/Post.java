@@ -37,6 +37,9 @@ public class Post {
     /** 帖子正文，最长 50000 字符 */
     private String content;
 
+    /** 正文格式：PLAIN 纯文本（历史帖子默认）/ MARKDOWN；渲染器按此选择解析方式 */
+    private String contentFormat;
+
     /** 分类名称，例如“后端开发”“前端开发” */
     private String category;
 

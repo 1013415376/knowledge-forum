@@ -1,0 +1,26 @@
+{
+  "index": {
+    "number_of_shards": "1",
+    "number_of_replicas": "0",
+    "max_result_window": "10000"
+  },
+  "analysis": {
+    "filter": {
+      "knowledge_forum_cjk_bigram": {
+        "type": "cjk_bigram",
+        "output_unigrams": true
+      }
+    },
+    "analyzer": {
+      "knowledge_forum_cjk_index": {
+        "type": "custom",
+        "tokenizer": "standard",
+        "filter": [
+          "cjk_width",
+          "lowercase",
+          "knowledge_forum_cjk_bigram"
+        ]
+      }
+    }
+  }
+}

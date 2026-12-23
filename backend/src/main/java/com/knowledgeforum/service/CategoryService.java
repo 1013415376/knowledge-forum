@@ -8,6 +8,8 @@ import com.knowledgeforum.dto.CategoryRequest;
 import com.knowledgeforum.dto.CategoryVO;
 import com.knowledgeforum.entity.Category;
 import com.knowledgeforum.mapper.CategoryMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,7 +28,10 @@ import java.util.regex.Pattern;
  *
  * <p>帖子通过外键引用分类名：重命名由数据库级联到（包括已下架/已逻辑删除的）帖子，
  * 同时清理受影响帖子的详情缓存，否则旧 Redis 详情还会显示旧分类。只有没有任何帖子引用时
- * 才允许删除分类，且必须至少保留一个可选分类，避免发布页彻底没有可选项。</p>
+ * 才允许删除分类，且必须至少保留一个可选分类，避免发布页彻底没有可选项。
+ * 分类名同时是搜索索引的 keyword 过滤字段，改名后必须逐篇通知
+ * {@link PostSearchService#indexPost(Long)}；该方法会在事务提交后重新读取数据库并同步 ES，
+ * 回滚时不会触发，搜索旁路失败也不会影响分类改名本身。</p>
  */
 @Service
 public class CategoryService {
@@ -36,13 +41,17 @@ public class CategoryService {
     private static final String DEFAULT_CREATED_START = "#64748b";
     private static final String DEFAULT_CREATED_END = "#94a3b8";
     private static final Pattern COLOR = Pattern.compile("^#[0-9a-fA-F]{6}$");
+    private static final Logger log = LoggerFactory.getLogger(CategoryService.class);
 
     private final CategoryMapper categoryMapper;
     private final PostCacheService postCacheService;
+    private final PostSearchService postSearchService;
 
-    public CategoryService(CategoryMapper categoryMapper, PostCacheService postCacheService) {
+    public CategoryService(CategoryMapper categoryMapper, PostCacheService postCacheService,
+                           PostSearchService postSearchService) {
         this.categoryMapper = categoryMapper;
         this.postCacheService = postCacheService;
+        this.postSearchService = postSearchService;
     }
 
     public List<CategoryVO> listPublic() {
@@ -125,6 +134,9 @@ public class CategoryService {
         for (Long postId : affectedPostIds) {
             postCacheService.evict(postId);
         }
+        if (!oldName.equals(normalized.name())) {
+            refreshSearchDocumentsAfterCategoryRename(affectedPostIds);
+        }
         return requireAdminView(id);
     }
 
@@ -167,6 +179,25 @@ public class CategoryService {
         Long count = categoryMapper.selectCount(query);
         if (count != null && count > 0) {
             throw new BusinessException(409, "分类名称已存在，请换一个名称");
+        }
+    }
+
+    /**
+     * 分类名被数据库外键级联到帖子后，逐篇登记搜索索引刷新。
+     *
+     * <p>这里不直接发 ES 请求，也不自注入代理：{@link PostSearchService#indexPost(Long)} 已有事务感知，
+     * 当前改名事务内调用只会注册 afterCommit；回滚不执行，提交后它再按最新数据库行重建文档。
+     * 即使该调用意外抛出运行时异常，也只记录告警并继续后续帖子，不能把已经成功的分类改名回滚，
+     * 缺失的文档由后续帖子写入、启动全量同步或手动重建修复。</p>
+     */
+    private void refreshSearchDocumentsAfterCategoryRename(List<Long> affectedPostIds) {
+        for (Long postId : affectedPostIds) {
+            try {
+                postSearchService.indexPost(postId);
+            } catch (RuntimeException e) {
+                log.warn("分类改名后登记搜索索引刷新失败，postId={}（分类改名照常提交，索引待后续重建恢复）：{}",
+                        postId, e.toString());
+            }
         }
     }
 

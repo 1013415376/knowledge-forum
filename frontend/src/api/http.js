@@ -2,6 +2,10 @@ import axios from 'axios'
 import { auth, clearAuth } from '../store/auth'
 import { showToast } from '../store/toast'
 
+// 启动时多个请求可能同时收到 401；只允许最先到达的处理流程清理登录态和跳转，
+// 其余 401 直接拒绝，避免重复导航或较晚的请求覆盖已捕获的回跳地址。
+let handlingUnauthorized = false
+
 /**
  * 统一 axios 实例
  * 成功响应体 {code:0,message,data}，拦截器直接返回 data
@@ -66,25 +70,38 @@ http.interceptors.response.use(
       }
     }
 
-    // 401：登录态失效，清理本地登录信息并跳转登录页
-    if (status === 401 && !config.skipAuthRedirect) {
-      const hadToken = Boolean(auth.token)
-      clearAuth()
-      if (hadToken) {
+    // 401：登录态失效，清理本地登录信息并跳转登录页。
+    // 只有仍持有 token 的请求才负责恢复会话，匿名请求的 401 仅按普通错误返回。
+    if (status === 401 && !config.skipAuthRedirect && !handlingUnauthorized && auth.token) {
+      handlingUnauthorized = true
+      auth.redirectingToLogin = true
+      try {
+        let router = null
+        let redirectTarget
+        let shouldRedirect = false
         try {
-          const { default: router } = await import('../router')
+          // 动态导入避免 api/http 与 router 的循环依赖；此时还没有清理 token，
+          // 所以当前地址仍是用户实际访问的完整页面（例如 ?feed=following&sort=hot）。
+          router = (await import('../router')).default
           const current = router.currentRoute.value
-          if (current && current.path !== '/login' && current.path !== '/register') {
-            router.push({
-              path: '/login',
-              query: {
-                redirect: current.fullPath && current.fullPath !== '/' ? current.fullPath : undefined,
-              },
-            })
+          if (current.path !== '/login' && current.path !== '/register') {
+            shouldRedirect = true
+            redirectTarget = current.fullPath && current.fullPath !== '/' ? current.fullPath : undefined
           }
         } catch (e) {
-          // 忽略路由跳转异常
+          // 路由导入异常不能阻止清理失效的登录态。
         }
+        clearAuth()
+        if (shouldRedirect && router) {
+          try {
+            await router.replace({ path: '/login', query: { redirect: redirectTarget } })
+          } catch (e) {
+            // 路由跳转异常不能阻止退出登录；token 已经清理完成。
+          }
+        }
+      } finally {
+        auth.redirectingToLogin = false
+        handlingUnauthorized = false
       }
     }
 

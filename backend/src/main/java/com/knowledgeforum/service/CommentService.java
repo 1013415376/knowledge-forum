@@ -32,8 +32,9 @@ import java.util.Set;
  *   <li>列表：先确认帖子存在且未删除，再按 created_at、id 升序查询 forum_comment
  *       （逻辑删除记录自动排除），批量查询作者信息后组装 VO。</li>
  *   <li>发布：校验帖子存在、父评论存在且属于同一帖子；仅支持一级回复，若父评论本身是回复，
- *       则归并到其根评论；写入评论后 forum_post.comment_count + 1，并清理帖子详情缓存。</li>
- *   <li>删除：评论作者或 ROLE_ADMIN 管理员可删；逻辑删除评论，comment_count 原子减 1（不小于 0），并清理详情缓存。</li>
+ *       则归并到其根评论；写入评论后 forum_post.comment_count + 1，并清理帖子详情缓存、刷新搜索索引评论数。</li>
+ *   <li>删除：评论作者或 ROLE_ADMIN 管理员可删；逻辑删除评论，comment_count 原子减 1（不小于 0），
+ *       并清理详情缓存、刷新搜索索引评论数。</li>
  * </ul>
  *
  * <p>缓存/权限/事务注意点：
@@ -42,6 +43,8 @@ import java.util.Set;
  *       所以 create/delete 都要调用 {@link PostCacheService#evict(Long)}。</li>
  *   <li>create/delete 标注 {@code @Transactional}，评论写库与帖子评论数更新在同一数据库事务中；
  *       缓存清理发生在事务内，数据库回滚不会恢复缓存，但后续读会回源重建。</li>
+ *   <li>搜索索引评论数同步也发生在同一事务内，但 {@link PostSearchService#indexPost(Long)} 会等到提交后
+ *       才读取最新计数并更新 ES；评论事务回滚时不会触碰索引，ES 异常也不会影响评论发布/删除。</li>
  *   <li>权限：create 的 userId 由 Controller 通过 UserContext 传入；delete 校验评论作者，非作者且非管理员 403；
  *       评论列表接口匿名可访问。</li>
  * </ul>
@@ -53,13 +56,18 @@ public class CommentService {
     private final PostMapper postMapper;
     private final UserMapper userMapper;
     private final PostCacheService postCacheService;
+    private final NotificationService notificationService;
+    private final PostSearchService postSearchService;
 
     public CommentService(CommentMapper commentMapper, PostMapper postMapper, UserMapper userMapper,
-                          PostCacheService postCacheService) {
+                          PostCacheService postCacheService, NotificationService notificationService,
+                          PostSearchService postSearchService) {
         this.commentMapper = commentMapper;
         this.postMapper = postMapper;
         this.userMapper = userMapper;
         this.postCacheService = postCacheService;
+        this.notificationService = notificationService;
+        this.postSearchService = postSearchService;
     }
 
     /**
@@ -155,6 +163,10 @@ public class CommentService {
                 .eq(Post::getId, postId)
                 .setSql("comment_count = comment_count + 1"));
         postCacheService.evict(postId);
+        // hot 排序会按 commentCount 排；登记在当前事务的 afterCommit 中刷新 ES，失败不影响评论事务。
+        postSearchService.indexPost(postId);
+        // 通知是主流程的旁路：由 NotificationService 吞掉写入异常，不能因为提醒失败回滚已发布的评论。
+        notificationService.notifyCommentCreated(postId, comment.getId(), userId);
 
         User author = userMapper.selectById(userId);
         return toVO(comment, UserVO.from(author));
@@ -187,6 +199,8 @@ public class CommentService {
                 .eq(Post::getId, comment.getPostId())
                 .setSql("comment_count = GREATEST(comment_count - 1, 0)"));
         postCacheService.evict(comment.getPostId());
+        // 评论数变更会改变 hot 排序；indexPost 事务提交后才刷新，回滚不会产生索引脏数据。
+        postSearchService.indexPost(comment.getPostId());
     }
 
     /**

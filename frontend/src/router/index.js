@@ -29,6 +29,24 @@ const routes = [
     meta: { title: '编辑帖子', requiresAuth: true },
   },
   {
+    path: '/user/:id',
+    name: 'user-profile',
+    component: () => import('../views/UserProfileView.vue'),
+    meta: { title: '用户主页' },
+  },
+  {
+    path: '/me',
+    name: 'user-center',
+    component: () => import('../views/UserCenterView.vue'),
+    meta: { title: '个人中心', requiresAuth: true },
+  },
+  {
+    path: '/notifications',
+    name: 'notifications',
+    component: () => import('../views/NotificationsView.vue'),
+    meta: { title: '通知中心', requiresAuth: true },
+  },
+  {
     path: '/login',
     name: 'login',
     component: () => import('../views/LoginView.vue'),
@@ -51,6 +69,12 @@ const routes = [
     name: 'admin-categories',
     component: () => import('../views/AdminCategoriesView.vue'),
     meta: { title: '分类管理', requiresAuth: true, requiresAdmin: true },
+  },
+  {
+    path: '/admin/reports',
+    name: 'admin-reports',
+    component: () => import('../views/AdminReportsView.vue'),
+    meta: { title: '举报处理', requiresAuth: true, requiresAdmin: true },
   },
   {
     path: '/:pathMatch(.*)*',

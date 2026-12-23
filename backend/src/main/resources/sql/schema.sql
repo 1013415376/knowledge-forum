@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS forum_post (
     title VARCHAR(200) NOT NULL COMMENT '标题',
     summary VARCHAR(500) DEFAULT '' COMMENT '摘要',
     content LONGTEXT NOT NULL COMMENT '正文',
+    content_format VARCHAR(16) NOT NULL DEFAULT 'PLAIN' COMMENT '正文格式：PLAIN 纯文本 / MARKDOWN Markdown',
     category VARCHAR(50) NOT NULL COMMENT '分类名称，外键关联 forum_category.name',
     video_url VARCHAR(500) DEFAULT '' COMMENT '视频地址',
     cover_url VARCHAR(500) DEFAULT '' COMMENT '封面地址',
@@ -92,3 +93,90 @@ CREATE TABLE IF NOT EXISTS forum_post_like (
     UNIQUE KEY uk_like_post_user (post_id, user_id),
     KEY idx_like_user_id (user_id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '帖子点赞';
+
+-- ---------------------------------------------------------------------------
+-- 第一轮功能迭代：个人中心、社交关系、通知与内容治理
+-- 新表全部使用 IF NOT EXISTS；已有库由 RuntimeSchemaMigration 幂等补列，不改动历史数据。
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS forum_post_favorite (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    user_id BIGINT NOT NULL COMMENT '收藏用户 ID',
+    post_id BIGINT NOT NULL COMMENT '被收藏帖子 ID',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_favorite_user_post (user_id, post_id),
+    KEY idx_favorite_post (post_id),
+    KEY idx_favorite_user_time (user_id, created_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '帖子收藏';
+
+CREATE TABLE IF NOT EXISTS forum_user_follow (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    follower_id BIGINT NOT NULL COMMENT '关注者 ID',
+    followee_id BIGINT NOT NULL COMMENT '被关注者 ID',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_follow_pair (follower_id, followee_id),
+    KEY idx_follow_followee (followee_id),
+    KEY idx_follow_follower_time (follower_id, created_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户关注关系';
+
+CREATE TABLE IF NOT EXISTS forum_post_history (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    user_id BIGINT NOT NULL,
+    post_id BIGINT NOT NULL,
+    viewed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_history_user_post (user_id, post_id),
+    KEY idx_history_user_time (user_id, viewed_at),
+    KEY idx_history_post (post_id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户阅读历史';
+
+CREATE TABLE IF NOT EXISTS forum_post_draft (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    user_id BIGINT NOT NULL,
+    title VARCHAR(200) NOT NULL DEFAULT '',
+    summary VARCHAR(500) NOT NULL DEFAULT '',
+    content LONGTEXT NULL,
+    category VARCHAR(50) NOT NULL DEFAULT '',
+    video_url VARCHAR(500) NOT NULL DEFAULT '',
+    cover_url VARCHAR(500) NOT NULL DEFAULT '',
+    content_format VARCHAR(16) NOT NULL DEFAULT 'MARKDOWN',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_draft_user_time (user_id, updated_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '未发布的帖子草稿';
+
+CREATE TABLE IF NOT EXISTS forum_notification (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    recipient_id BIGINT NOT NULL,
+    actor_id BIGINT NULL COMMENT '触发动作的用户；系统通知为空',
+    type VARCHAR(32) NOT NULL COMMENT 'COMMENT/REPLY/LIKE/FOLLOW/SYSTEM',
+    post_id BIGINT NULL,
+    comment_id BIGINT NULL,
+    content VARCHAR(500) NOT NULL,
+    read_flag TINYINT NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_notification_recipient (recipient_id, read_flag, created_at),
+    KEY idx_notification_actor (actor_id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '站内通知';
+
+CREATE TABLE IF NOT EXISTS forum_report (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    reporter_id BIGINT NOT NULL,
+    target_type VARCHAR(16) NOT NULL COMMENT 'POST 或 COMMENT',
+    target_id BIGINT NOT NULL,
+    reason VARCHAR(50) NOT NULL,
+    detail VARCHAR(500) NOT NULL DEFAULT '',
+    status VARCHAR(16) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/RESOLVED/DISMISSED',
+    resolution VARCHAR(500) NOT NULL DEFAULT '',
+    handled_by BIGINT NULL,
+    handled_at DATETIME NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_report_status (status, created_at),
+    KEY idx_report_target (target_type, target_id),
+    KEY idx_report_reporter (reporter_id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '帖子与评论举报';

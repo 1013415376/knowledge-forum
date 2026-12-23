@@ -1,6 +1,7 @@
 package com.knowledgeforum.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -29,6 +30,13 @@ public class PostRequest {
     @NotBlank(message = "正文不能为空")
     @Size(max = 50000, message = "正文最多 50000 个字符")
     private String content;
+
+    /**
+     * 正文格式：PLAIN 纯文本 / MARKDOWN。未传时由服务端处理：
+     * 新帖默认 PLAIN（兼容旧客户端），编辑时保留数据库原格式。
+     */
+    @Pattern(regexp = "PLAIN|MARKDOWN", message = "正文格式仅支持 PLAIN 或 MARKDOWN")
+    private String contentFormat;
 
     /** 分类，必填，最多 50 字符 */
     @NotBlank(message = "请选择分类")

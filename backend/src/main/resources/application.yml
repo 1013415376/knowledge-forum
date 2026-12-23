@@ -22,6 +22,12 @@ spring:
       port: 6379
       database: 0
       timeout: 3s
+  # Spring Boot 的 Elasticsearch 自动配置把 spring.elasticsearch.uris 交给官方 Java Client，
+  # 仍支持用 ELASTICSEARCH_URL 覆盖本机演示地址。连接与读取超时避免 ES 故障时长时间占用业务线程。
+  elasticsearch:
+    uris: ${ELASTICSEARCH_URL:http://localhost:9200}
+    connection-timeout: 1200ms
+    socket-timeout: 5s
   servlet:
     multipart:
       max-file-size: 200MB
@@ -51,7 +57,6 @@ app:
   jwt:
     secret: ${JWT_SECRET:local-dev-only-knowledge-forum-jwt-secret-replace-me-2026}
     ttl: 7d
-
 logging:
   level:
     root: INFO

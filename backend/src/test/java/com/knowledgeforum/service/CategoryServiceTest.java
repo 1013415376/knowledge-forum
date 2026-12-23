@@ -1,27 +1,39 @@
 package com.knowledgeforum.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import com.knowledgeforum.common.BusinessException;
 import com.knowledgeforum.dto.AdminCategoryVO;
 import com.knowledgeforum.dto.CategoryRequest;
 import com.knowledgeforum.dto.UserVO;
 import com.knowledgeforum.entity.Category;
 import com.knowledgeforum.mapper.CategoryMapper;
+import com.knowledgeforum.mapper.PostMapper;
+import com.knowledgeforum.mapper.UserMapper;
+import com.knowledgeforum.search.PostSearchRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -36,13 +48,15 @@ class CategoryServiceTest {
 
     private CategoryMapper categoryMapper;
     private PostCacheService postCacheService;
+    private PostSearchService postSearchService;
     private CategoryService service;
 
     @BeforeEach
     void setUp() {
         categoryMapper = mock(CategoryMapper.class);
         postCacheService = mock(PostCacheService.class);
-        service = new CategoryService(categoryMapper, postCacheService);
+        postSearchService = mock(PostSearchService.class);
+        service = new CategoryService(categoryMapper, postCacheService, postSearchService);
         authenticateWith("ROLE_ADMIN");
     }
 
@@ -100,7 +114,7 @@ class CategoryServiceTest {
 
         expectBusinessError(403, () -> service.listAdmin());
         expectBusinessError(403, () -> service.create(request("测试", "🧪", "#123456", "#ABCDEF", 8)));
-        verifyNoInteractions(categoryMapper, postCacheService);
+        verifyNoInteractions(categoryMapper, postCacheService, postSearchService);
     }
 
     @Test
@@ -140,7 +154,7 @@ class CategoryServiceTest {
         assertNotNull(persisted.getCreatedAt());
         assertNotNull(persisted.getUpdatedAt());
         assertEquals(8L, created.getId());
-        verifyNoInteractions(postCacheService);
+        verifyNoInteractions(postCacheService, postSearchService);
     }
 
     @Test
@@ -151,7 +165,7 @@ class CategoryServiceTest {
         expectBusinessError(400, () -> service.create(request("正常名称", "🧪", "#123456", "#ABCDEF", -1)));
         expectBusinessError(400, () -> service.create(request("正常名称", "12345678901234567", "#123456", "#ABCDEF", 8)));
         verify(categoryMapper, never()).insert(any(Category.class));
-        verifyNoInteractions(postCacheService);
+        verifyNoInteractions(postCacheService, postSearchService);
     }
 
     @Test
@@ -184,7 +198,83 @@ class CategoryServiceTest {
         assertEquals(20, captor.getValue().getSortOrder());
         verify(postCacheService).evict(2L);
         verify(postCacheService).evict(6L);
+        var order = inOrder(postCacheService, postSearchService);
+        order.verify(postCacheService).evict(2L);
+        order.verify(postCacheService).evict(6L);
+        order.verify(postSearchService).indexPost(2L);
+        order.verify(postSearchService).indexPost(6L);
         assertEquals("客户端开发", updated.getName());
+    }
+
+    @Test
+    void updateRenameRefreshesAffectedPostsAfterCommitAndSearchFailureDoesNotBlockCommit() {
+        when(categoryMapper.selectById(2L)).thenReturn(category(2L, "前端开发"));
+        when(categoryMapper.selectCount(any())).thenReturn(0L);
+        when(categoryMapper.selectPostIdsByCategory("前端开发")).thenReturn(List.of(2L, 6L));
+        when(categoryMapper.selectAdminById(2L)).thenReturn(view(2L, "客户端开发"));
+
+        // 用真实的 PostSearchService 验证事务边界；搜索客户端 mock 在取索引时抛错，模拟提交后 ES 不可用。
+        // 它读取 Mapper 即说明 afterCommit 已逐篇触发；异常必须被搜索旁路吞掉，不能把分类改名回滚。
+        PostMapper postMapper = mock(PostMapper.class);
+        ElasticsearchOperations searchOperations = mock(ElasticsearchOperations.class);
+        when(searchOperations.indexOps(com.knowledgeforum.search.PostSearchDocument.class))
+                .thenThrow(new IllegalStateException("Elasticsearch unavailable"));
+        PostSearchService realSearch = new PostSearchService(postMapper, mock(UserMapper.class),
+                new ObjectMapper(), mock(PostSearchRepository.class), searchOperations,
+                mock(ElasticsearchClient.class));
+        CategoryService transactionalService = new CategoryService(categoryMapper, postCacheService, realSearch);
+        RecordingTransactionManager transactionManager = new RecordingTransactionManager();
+        TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+        transactionTemplate.executeWithoutResult(status -> {
+            AdminCategoryVO updated = transactionalService.update(2L,
+                    request("客户端开发", "📱", "#2563eb", "#38bdf8", 20));
+
+            assertEquals("客户端开发", updated.getName());
+            assertFalse(status.isRollbackOnly());
+            verify(postMapper, never()).selectById(any());
+            verify(postCacheService).evict(2L);
+            verify(postCacheService).evict(6L);
+        });
+
+        // 事务确实提交，且提交后才对两个受影响帖子分别回表刷新（不是只刷新第一篇或同步在事务里执行）。
+        assertEquals(1, transactionManager.commits);
+        assertEquals(0, transactionManager.rollbacks);
+        verify(postMapper).selectById(2L);
+        verify(postMapper).selectById(6L);
+        verify(categoryMapper).updateById(any(Category.class));
+    }
+
+    @Test
+    void updateRenameDoesNotRefreshAffectedPostsWhenTransactionRollsBack() {
+        when(categoryMapper.selectById(2L)).thenReturn(category(2L, "前端开发"));
+        when(categoryMapper.selectCount(any())).thenReturn(0L);
+        when(categoryMapper.selectPostIdsByCategory("前端开发")).thenReturn(List.of(2L, 6L));
+        when(categoryMapper.selectAdminById(2L)).thenReturn(view(2L, "客户端开发"));
+
+        PostMapper postMapper = mock(PostMapper.class);
+        ElasticsearchOperations searchOperations = mock(ElasticsearchOperations.class);
+        PostSearchService realSearch = new PostSearchService(postMapper, mock(UserMapper.class),
+                new ObjectMapper(), mock(PostSearchRepository.class), searchOperations,
+                mock(ElasticsearchClient.class));
+        CategoryService transactionalService = new CategoryService(categoryMapper, postCacheService, realSearch);
+        RecordingTransactionManager transactionManager = new RecordingTransactionManager();
+        TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+        transactionTemplate.executeWithoutResult(status -> {
+            transactionalService.update(2L, request("客户端开发", "📱", "#2563eb", "#38bdf8", 20));
+
+            // 事务尚未提交，数据库级联改名还不能被 afterCommit 回表读取。
+            verify(postMapper, never()).selectById(any());
+            status.setRollbackOnly();
+        });
+
+        assertEquals(0, transactionManager.commits);
+        assertEquals(1, transactionManager.rollbacks);
+        verify(postMapper, never()).selectById(any());
+        verify(categoryMapper).updateById(any(Category.class));
+        verify(postCacheService).evict(2L);
+        verify(postCacheService).evict(6L);
     }
 
     @Test
@@ -196,7 +286,7 @@ class CategoryServiceTest {
                 request("后端开发", "🎨", "#2563eb", "#38bdf8", 2)));
 
         verify(categoryMapper, never()).updateById(any(Category.class));
-        verifyNoInteractions(postCacheService);
+        verifyNoInteractions(postCacheService, postSearchService);
     }
 
     @Test
@@ -207,7 +297,7 @@ class CategoryServiceTest {
                 request("测试", "🧪", "#123456", "#ABCDEF", 8)));
 
         verify(categoryMapper, never()).updateById(any(Category.class));
-        verifyNoInteractions(postCacheService);
+        verifyNoInteractions(postCacheService, postSearchService);
     }
 
     @Test
@@ -233,5 +323,32 @@ class CategoryServiceTest {
         when(categoryMapper.selectCount(null)).thenReturn(2L);
         service.delete(7L);
         verify(categoryMapper).deleteById(7L);
+    }
+
+    /** 仅实现空事务的 PlatformTransactionManager，用于触发 Spring 真实 afterCommit / rollback 生命周期。 */
+    private static final class RecordingTransactionManager extends AbstractPlatformTransactionManager {
+        private static final long serialVersionUID = 1L;
+        private int commits;
+        private int rollbacks;
+
+        @Override
+        protected Object doGetTransaction() {
+            return new Object();
+        }
+
+        @Override
+        protected void doBegin(Object transaction, TransactionDefinition definition) {
+            // 测试不访问真实数据库。
+        }
+
+        @Override
+        protected void doCommit(DefaultTransactionStatus status) {
+            commits++;
+        }
+
+        @Override
+        protected void doRollback(DefaultTransactionStatus status) {
+            rollbacks++;
+        }
     }
 }

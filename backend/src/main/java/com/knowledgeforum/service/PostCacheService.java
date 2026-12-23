@@ -120,6 +120,14 @@ public class PostCacheService {
      * @return 用于展示的摘要
      */
     public static String resolveSummary(String summary, String content) {
+        return resolveSummary(summary, content, null);
+    }
+
+    /**
+     * Markdown 正文会自动生成列表摘要，但卡片只展示纯文本；这里只移除常见标记与代码块，
+     * 不解析 HTML（正文渲染端的 DOMPurify 才是安全边界）。显式填写的摘要始终原样优先。
+     */
+    public static String resolveSummary(String summary, String content, String contentFormat) {
         if (summary != null && !summary.isBlank()) {
             return summary;
         }
@@ -127,7 +135,31 @@ public class PostCacheService {
             return "";
         }
         String text = content.trim();
+        if ("MARKDOWN".equalsIgnoreCase(contentFormat)) {
+            text = markdownToPlainText(text);
+        }
         return text.length() > 120 ? text.substring(0, 120) : text;
+    }
+
+    private static String markdownToPlainText(String markdown) {
+        return markdown
+                .replaceAll("(?s)```.*?```", " ")
+                .replaceAll("(?s)~~~.*?~~~", " ")
+                .replaceAll("(?s)<!--.*?-->", " ")
+                .replaceAll("!\\[([^\\]]*)\\]\\([^)]*\\)", "$1")
+                .replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1")
+                .replaceAll("(?m)^\\s{0,3}#{1,6}\\s+", "")
+                .replaceAll("(?m)^\\s{0,3}>\\s?", "")
+                .replaceAll("(?m)^\\s*[-*+]\\s+", "")
+                .replaceAll("(?m)^\\s*\\d+[.)]\\s+", "")
+                .replaceAll("(?m)^\\s*(?:[-*_]\\s*){3,}$", " ")
+                .replaceAll("`([^`]+)`", "$1")
+                .replaceAll("(\\*\\*|__)(.*?)\\1", "$2")
+                .replaceAll("(?<!\\*)\\*([^*]+)\\*(?!\\*)", "$1")
+                .replaceAll("~~([^~]+)~~", "$1")
+                .replace('|', ' ')
+                .replaceAll("\\s+", " ")
+                .trim();
     }
 
     /**
@@ -151,7 +183,7 @@ public class PostCacheService {
     private static void fillBase(PostListVO vo, Post post, UserVO author) {
         vo.setId(post.getId());
         vo.setTitle(post.getTitle());
-        vo.setSummary(resolveSummary(post.getSummary(), post.getContent()));
+        vo.setSummary(resolveSummary(post.getSummary(), post.getContent(), post.getContentFormat()));
         vo.setCategory(post.getCategory());
         vo.setCoverUrl(post.getCoverUrl() == null ? "" : post.getCoverUrl());
         vo.setVideoUrl(post.getVideoUrl() == null ? "" : post.getVideoUrl());
@@ -161,6 +193,8 @@ public class PostCacheService {
         vo.setCommentCount(post.getCommentCount() == null ? 0 : post.getCommentCount());
         // 旧版 Redis 详情可能缺少 pinned 字段，反序列化为 null 时等价于未置顶。
         vo.setPinned(Boolean.TRUE.equals(post.getPinned()));
+        // 未回填格式的历史记录按纯文本处理，绝不能把代码/尖括号当 Markdown 或 HTML 执行。
+        vo.setContentFormat("MARKDOWN".equals(post.getContentFormat()) ? "MARKDOWN" : "PLAIN");
         vo.setCreatedAt(post.getCreatedAt());
     }
 }
