@@ -61,6 +61,20 @@ public final class UserContext {
     }
 
     /**
+     * 管理接口在 URL 层已由 Spring Security 限定 ROLE_ADMIN；Service 再断言一次，
+     * 避免将来有新调用方绕过过滤器链直接误用管理能力。
+     *
+     * @return 当前管理员用户
+     */
+    public static UserVO requireAdmin() {
+        UserVO user = requireUser();
+        if (!isAdmin()) {
+            throw new BusinessException(403, "需要管理员权限");
+        }
+        return user;
+    }
+
+    /**
      * 获取当前登录用户 ID，等价于 {@code requireUser().getId()}。
      *
      * @return 当前用户 ID

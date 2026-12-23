@@ -74,8 +74,8 @@ public class CommentService {
      */
     public List<CommentVO> listByPost(Long postId) {
         Post post = postMapper.selectById(postId);
-        if (post == null) {
-            throw new BusinessException(404, "帖子不存在或已被删除");
+        if (post == null || Boolean.TRUE.equals(post.getHidden())) {
+            throw new BusinessException(404, "帖子不存在或已被下架");
         }
         List<Comment> comments = commentMapper.selectList(new LambdaQueryWrapper<Comment>()
                 .eq(Comment::getPostId, postId)
@@ -123,8 +123,8 @@ public class CommentService {
     @Transactional(rollbackFor = Exception.class)
     public CommentVO create(Long postId, CommentRequest request, Long userId) {
         Post post = postMapper.selectById(postId);
-        if (post == null) {
-            throw new BusinessException(404, "帖子不存在或已被删除");
+        if (post == null || Boolean.TRUE.equals(post.getHidden())) {
+            throw new BusinessException(404, "帖子不存在或已被下架");
         }
         Long parentId = request.getParentId();
         if (parentId != null) {

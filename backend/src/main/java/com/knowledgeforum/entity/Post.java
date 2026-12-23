@@ -13,7 +13,8 @@ import java.time.LocalDateTime;
  * 帖子实体，对应数据库表 {@code forum_post}。
  *
  * <p>一条帖子包含正文、分类、可选的视频/封面地址以及浏览、点赞、评论三个计数字段。
- * 删除采用 MyBatis-Plus 逻辑删除（{@code deleted=1}），查询会自动过滤已删除记录。</p>
+ * 删除采用 MyBatis-Plus 逻辑删除（{@code deleted=1}），查询会自动过滤已删除记录。
+ * {@code pinned}/{@code hidden} 是管理员运营标记，普通查询不会自动按它们过滤，公开接口需显式处理。</p>
  */
 @Data
 @NoArgsConstructor
@@ -53,6 +54,12 @@ public class Post {
 
     /** 评论数（包含回复） */
     private Integer commentCount;
+
+    /** 是否被管理员置顶：置顶帖在公开列表中优先展示，不影响是否可见 */
+    private Boolean pinned;
+
+    /** 是否被管理员下架：下架帖普通用户不可见、不可互动，但数据仍保留供恢复 */
+    private Boolean hidden;
 
     /** 逻辑删除标记：0 正常，1 已删除；@TableLogic 让 MyBatis-Plus 自动拼接 deleted=0 */
     @TableLogic

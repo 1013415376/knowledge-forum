@@ -73,3 +73,22 @@ export const uploadApi = {
     })
   },
 }
+
+/* ---------------- 管理后台：帖子治理 ---------------- */
+export const adminApi = {
+  /** 管理概览：有效帖子、发布/下架/置顶/回收站及互动累计 */
+  stats: (config = {}) => http.get('/admin/posts/stats', { silent: true, ...config }),
+  /**
+   * 跨状态检索帖子
+   * @param {{page?:number,size?:number,keyword?:string,category?:string,status?:string,sort?:string}} params
+   */
+  list: (params = {}, config = {}) => http.get('/admin/posts', { params, silent: true, ...config }),
+  /** 修改置顶/下架标记；只传需要修改的字段 */
+  updateFlags: (id, payload) => http.put(`/admin/posts/${id}/flags`, payload, { silent: true }),
+  /** 管理员移入回收站（逻辑删除） */
+  remove: (id) => http.delete(`/admin/posts/${id}`, { silent: true }),
+  /** 从回收站恢复，保留原来的下架与置顶标记 */
+  restore: (id) => http.post(`/admin/posts/${id}/restore`, null, { silent: true }),
+  /** 批量执行同一治理动作，任一帖子不合法时后端整体回滚 */
+  batch: (ids, action) => http.post('/admin/posts/batch', { ids, action }, { silent: true }),
+}

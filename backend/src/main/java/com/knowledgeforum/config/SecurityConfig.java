@@ -65,6 +65,9 @@ public class SecurityConfig {
                         // 上传后的媒体通过普通 img/video 标签加载，不能附带 Authorization，所以只开放只读方法。
                         .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/uploads/**").permitAll()
+                        // 管理后台的全部读写接口只认实时数据库角色 ROLE_ADMIN，普通用户即使已登录也不能进入。
+                        // 该规则必须排在 /api/** 的 ROLE_USER 兜底之前，否则普通用户会先被泛化规则放行。
+                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         // hasRole("USER") 对应 authority ROLE_USER；管理员同时拥有基础用户角色，确保能正常使用普通业务。
                         // URL 层只回答“是否登录”，帖子/评论的本人或管理员判断仍在 Service 中按资源复核。
                         .requestMatchers("/api/**").hasRole("USER")

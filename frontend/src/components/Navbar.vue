@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import UserAvatar from './UserAvatar.vue'
-import { auth, isLoggedIn, clearAuth } from '../store/auth'
+import { auth, isLoggedIn, isAdmin, clearAuth } from '../store/auth'
 import { showToast } from '../store/toast'
 import { authApi } from '../api'
 
@@ -105,6 +105,15 @@ onBeforeUnmount(() => {
           <AppIcon name="edit" :size="16" />
           <span>发布</span>
         </RouterLink>
+        <RouterLink
+          v-if="isAdmin"
+          to="/admin/posts"
+          class="nav-link admin-entry"
+          :class="{ active: route.path.startsWith('/admin') }"
+        >
+          <AppIcon name="shield" :size="16" />
+          <span>管理后台</span>
+        </RouterLink>
       </nav>
 
       <form class="nav-search" role="search" @submit.prevent="submitSearch">
@@ -150,6 +159,10 @@ onBeforeUnmount(() => {
                   <AppIcon name="edit" :size="16" />
                   <span>发布帖子</span>
                 </button>
+                <RouterLink v-if="isAdmin" to="/admin/posts" class="dropdown-item admin-dropdown-item" role="menuitem">
+                  <AppIcon name="shield" :size="16" />
+                  <span>帖子管理后台</span>
+                </RouterLink>
                 <button type="button" class="dropdown-item danger" role="menuitem" :disabled="loggingOut" @click="handleLogout">
                   <AppIcon name="logout" :size="16" />
                   <span>{{ loggingOut ? '退出中…' : '退出登录' }}</span>
@@ -205,6 +218,10 @@ onBeforeUnmount(() => {
           >
             <AppIcon name="edit" :size="17" />
             <span>发布帖子</span>
+          </RouterLink>
+          <RouterLink v-if="isAdmin" to="/admin/posts" class="mobile-link mobile-admin-link" @click="closeMenus">
+            <AppIcon name="shield" :size="17" />
+            <span>帖子管理后台</span>
           </RouterLink>
           <template v-if="isLoggedIn">
             <div class="mobile-user">

@@ -119,6 +119,8 @@ public class PostService {
         int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
 
         LambdaQueryWrapper<Post> wrapper = new LambdaQueryWrapper<>();
+        // 下架与逻辑删除是两种独立状态：前者可恢复展示，后者进入回收站。公开列表只展示正常上架内容。
+        wrapper.eq(Post::getHidden, false);
         String categoryFilter = category == null ? "" : category.trim();
         if (!categoryFilter.isEmpty() && !ALL_CATEGORY.equals(categoryFilter)) {
             wrapper.eq(Post::getCategory, categoryFilter);
@@ -135,6 +137,8 @@ public class PostService {
         long total = postMapper.selectCount(wrapper);
 
         String sortKey = sort == null ? "" : sort.trim().toLowerCase(Locale.ROOT);
+        // 置顶优先于用户选择的热度/时间排序，让管理员推荐内容稳定出现在第一页顶部。
+        wrapper.orderByDesc(Post::getPinned);
         switch (sortKey) {
             case "hot":
                 wrapper.orderByDesc(Post::getLikeCount)
@@ -200,7 +204,7 @@ public class PostService {
     public PostDetailVO getDetail(Long id) {
         PostDetailVO detail = postCacheService.getPostDetail(id);
         if (detail == null) {
-            throw new BusinessException(404, "帖子不存在或已被删除");
+            throw new BusinessException(404, "帖子不存在或已被下架");
         }
         // 记录本次浏览（Redis INCR + dirty 标记）
         viewCountService.recordView(id);
@@ -238,6 +242,8 @@ public class PostService {
         post.setViewCount(0);
         post.setLikeCount(0);
         post.setCommentCount(0);
+        post.setPinned(false);
+        post.setHidden(false);
         post.setDeleted(0);
         post.setCreatedAt(now);
         post.setUpdatedAt(now);
@@ -264,8 +270,8 @@ public class PostService {
      */
     public PostDetailVO update(Long id, PostRequest request, Long userId) {
         Post existing = postMapper.selectById(id);
-        if (existing == null) {
-            throw new BusinessException(404, "帖子不存在或已被删除");
+        if (existing == null || Boolean.TRUE.equals(existing.getHidden())) {
+            throw new BusinessException(404, "帖子不存在或已被下架");
         }
         if (!userId.equals(existing.getUserId())) {
             throw new BusinessException(403, "只能编辑自己的帖子");
@@ -327,8 +333,8 @@ public class PostService {
     @Transactional(rollbackFor = Exception.class)
     public LikeResult toggleLike(Long id, Long userId) {
         Post post = postMapper.selectById(id);
-        if (post == null) {
-            throw new BusinessException(404, "帖子不存在或已被删除");
+        if (post == null || Boolean.TRUE.equals(post.getHidden())) {
+            throw new BusinessException(404, "帖子不存在或已被下架");
         }
         PostLike existing = postLikeMapper.selectOne(new LambdaQueryWrapper<PostLike>()
                 .eq(PostLike::getPostId, id)

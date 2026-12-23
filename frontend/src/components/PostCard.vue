@@ -33,6 +33,10 @@ const stats = computed(() => [
         <span aria-hidden="true">{{ meta.emoji }}</span>
         {{ post.category || '其他' }}
       </span>
+      <span v-if="post.pinned" class="cover-pinned">
+        <AppIcon name="pin" :size="12" />
+        置顶
+      </span>
       <span v-if="hasVideo" class="cover-video">
         <AppIcon name="play" :size="13" />
         视频
@@ -169,6 +173,23 @@ const stats = computed(() => [
   font-size: 0.72rem;
   font-weight: 600;
   backdrop-filter: blur(6px);
+}
+
+.cover-pinned {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f59e0b, #f97316);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(234, 88, 12, 0.35);
 }
 
 .post-body {

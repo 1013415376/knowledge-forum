@@ -69,6 +69,16 @@ const ICONS = {
     '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
   book:
     '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/>',
+  shield:
+    '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>',
+  pin:
+    '<path d="M12 17v5"/><path d="m5 17 1.5-3V7L5 5h14l-1.5 2v7L19 17Z"/>',
+  restore:
+    '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  chart:
+    '<path d="M3 3v18h18"/><path d="M7 16v-4"/><path d="M12 16V7"/><path d="M17 16v-9"/>',
+  layers:
+    '<path d="m12 2 9 5-9 5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
 }
 
 const inner = computed(() => ICONS[props.name] || ICONS.info)

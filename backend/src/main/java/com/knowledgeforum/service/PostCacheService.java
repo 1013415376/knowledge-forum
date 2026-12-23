@@ -44,7 +44,8 @@ public class PostCacheService {
      * 从缓存或数据库获取帖子基础详情。
      *
      * <p>缓存命中直接返回；未命中时查询 forum_post（逻辑删除的帖子查不到）与作者 forum_user，
-     * 转换为 liked=false 的详情。帖子不存在/已删除时返回 null；由于 {@code unless = "#result == null"}
+     * 转换为 liked=false 的详情。已下架帖子与不存在/已删除一样返回 null，防止脏缓存绕过下架；
+     * 由于 {@code unless = "#result == null"}
      * 且全局禁用了缓存 null，不会把空结果写入缓存，避免删除后长期命中空缓存。
      *
      * @param postId 帖子 id，允许为 null（直接返回 null）
@@ -56,7 +57,7 @@ public class PostCacheService {
             return null;
         }
         Post post = postMapper.selectById(postId);
-        if (post == null) {
+        if (post == null || Boolean.TRUE.equals(post.getHidden())) {
             return null;
         }
         User author = userMapper.selectById(post.getUserId());
@@ -158,6 +159,8 @@ public class PostCacheService {
         vo.setViewCount(post.getViewCount() == null ? 0 : post.getViewCount());
         vo.setLikeCount(post.getLikeCount() == null ? 0 : post.getLikeCount());
         vo.setCommentCount(post.getCommentCount() == null ? 0 : post.getCommentCount());
+        // 旧版 Redis 详情可能缺少 pinned 字段，反序列化为 null 时等价于未置顶。
+        vo.setPinned(Boolean.TRUE.equals(post.getPinned()));
         vo.setCreatedAt(post.getCreatedAt());
     }
 }

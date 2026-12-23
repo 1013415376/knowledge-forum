@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { auth } from '../store/auth'
+import { auth, isAdmin } from '../store/auth'
 import { showToast } from '../store/toast'
 import HomeView from '../views/HomeView.vue'
 
@@ -41,6 +41,12 @@ const routes = [
     meta: { title: '注册' },
   },
   {
+    path: '/admin/posts',
+    name: 'admin-posts',
+    component: () => import('../views/AdminPostsView.vue'),
+    meta: { title: '帖子管理', requiresAuth: true, requiresAdmin: true },
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
     component: () => import('../views/NotFoundView.vue'),
@@ -62,6 +68,11 @@ router.beforeEach((to) => {
   if (to.meta.requiresAuth && !auth.token) {
     showToast('请先登录后再进行操作', 'info')
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  // 管理员入口的界面守卫；接口层由 Spring Security 与 Service 再次校验 ROLE_ADMIN
+  if (to.meta.requiresAdmin && !isAdmin.value) {
+    showToast('仅管理员可访问管理后台', 'warning')
+    return { path: '/' }
   }
   // 已登录用户访问登录/注册页，回首页
   if ((to.path === '/login' || to.path === '/register') && auth.token) {

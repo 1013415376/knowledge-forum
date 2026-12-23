@@ -50,6 +50,9 @@ public class PostListVO implements Serializable {
     /** 评论数 */
     private Integer commentCount;
 
+    /** 是否置顶；旧版详情缓存没有该字段时按未置顶处理 */
+    private Boolean pinned;
+
     /** 发布时间 */
     private LocalDateTime createdAt;
 }

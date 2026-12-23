@@ -40,13 +40,17 @@ CREATE TABLE IF NOT EXISTS forum_post (
     view_count INT NOT NULL DEFAULT 0 COMMENT '浏览量',
     like_count INT NOT NULL DEFAULT 0 COMMENT '点赞数',
     comment_count INT NOT NULL DEFAULT 0 COMMENT '评论数',
+    pinned TINYINT NOT NULL DEFAULT 0 COMMENT '管理员置顶：0 否 1 是',
+    hidden TINYINT NOT NULL DEFAULT 0 COMMENT '管理员下架：0 正常 1 已下架',
     deleted TINYINT NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 正常 1 已删除',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '发布时间',
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (id),
     KEY idx_post_user_id (user_id),
     KEY idx_post_category (category),
-    KEY idx_post_created_at (created_at)
+    KEY idx_post_created_at (created_at),
+    KEY idx_post_governance (deleted, hidden, pinned, created_at),
+    KEY idx_post_updated_at (updated_at)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '论坛帖子';
 
 CREATE TABLE IF NOT EXISTS forum_comment (
