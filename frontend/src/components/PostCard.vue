@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
 import UserAvatar from './UserAvatar.vue'
-import { categoryMeta } from '../utils/category'
+import { categoryInk, categoryMeta } from '../utils/category'
 import { formatCount, timeAgo } from '../utils/format'
 
 const props = defineProps({
@@ -10,6 +10,7 @@ const props = defineProps({
 })
 
 const meta = computed(() => categoryMeta(props.post.category))
+const coverInk = computed(() => categoryInk(meta.value.colorStart, meta.value.colorEnd))
 const author = computed(() => props.post.author || {})
 const authorName = computed(() => author.value.nickname || author.value.username || '匿名用户')
 const hasCover = computed(() => Boolean(props.post.coverUrl))
@@ -25,11 +26,11 @@ const stats = computed(() => [
   <RouterLink :to="`/post/${post.id}`" class="post-card" :aria-label="`阅读帖子：${post.title}`">
     <div class="post-cover" :style="{ background: meta.gradient }">
       <img v-if="hasCover" :src="post.coverUrl" :alt="post.title" loading="lazy" />
-      <div v-else class="cover-placeholder" aria-hidden="true">
+      <div v-else class="cover-placeholder" :style="{ color: coverInk }" aria-hidden="true">
         <span class="cover-emoji">{{ meta.emoji }}</span>
         <span class="cover-title">{{ post.category || '知识分享' }}</span>
       </div>
-      <span class="cover-category" :style="{ background: meta.gradient }">
+      <span class="cover-category" :style="{ background: meta.gradient, color: coverInk }">
         <span aria-hidden="true">{{ meta.emoji }}</span>
         {{ post.category || '其他' }}
       </span>
@@ -130,7 +131,6 @@ const stats = computed(() => [
   font-size: 0.8rem;
   font-weight: 700;
   letter-spacing: 0.12em;
-  opacity: 0.92;
 }
 
 .post-cover::after {

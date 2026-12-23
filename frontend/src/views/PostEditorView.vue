@@ -5,7 +5,11 @@ import AppIcon from '../components/AppIcon.vue'
 import { postApi, uploadApi } from '../api'
 import { isOwnerOf } from '../store/auth'
 import { showToast } from '../store/toast'
-import { DEFAULT_CATEGORIES } from '../utils/category'
+import {
+  categoryOptions as registeredCategories,
+  categoryState,
+  loadCategories as loadCategoryRegistry,
+} from '../utils/category'
 import { formatFileSize } from '../utils/format'
 
 const MAX_TITLE = 200
@@ -55,11 +59,12 @@ const errors = reactive({
   form: '',
 })
 
-const categories = ref(DEFAULT_CATEGORIES.filter((name) => name !== '全部'))
-
 const categoryOptions = computed(() => {
-  const list = categories.value.slice()
-  if (form.category && !list.includes(form.category)) list.push(form.category)
+  const list = registeredCategories.value.map((item) => ({ name: item.name, emoji: item.emoji }))
+  // 编辑旧帖子时若历史分类已不在注册表中（例如升级瞬间），仍显示原值并交由后端做最终校验。
+  if (form.category && !list.some((item) => item.name === form.category)) {
+    list.push({ name: form.category, emoji: '🏷️' })
+  }
   return list
 })
 
@@ -114,13 +119,9 @@ function onBeforeUnload(event) {
 /* ---------------- 数据加载 ---------------- */
 async function loadCategories() {
   try {
-    const list = await postApi.categories({ silent: true })
-    if (Array.isArray(list) && list.length) {
-      const usable = list.filter((name) => typeof name === 'string' && name && name !== '全部')
-      if (usable.length) categories.value = usable
-    }
+    await loadCategoryRegistry()
   } catch (e) {
-    // 分类接口失败时沿用内置分类
+    // 失败状态保存在共享注册表，表单内展示重试入口；不允许使用写死分类绕过后端校验。
   }
 }
 
@@ -598,10 +599,20 @@ onBeforeUnmount(() => {
               :disabled="submitting"
               @change="errors.category = ''"
             >
-              <option value="" disabled>请选择帖子分类</option>
-              <option v-for="name in categoryOptions" :key="name" :value="name">{{ name }}</option>
+              <option value="" disabled>
+                {{ categoryState.loading ? '正在加载分类…' : '请选择帖子分类' }}
+              </option>
+              <option v-for="item in categoryOptions" :key="item.name" :value="item.name">
+                {{ item.emoji }} {{ item.name }}
+              </option>
             </select>
             <span v-if="errors.category" class="field-error">{{ errors.category }}</span>
+            <span v-else-if="categoryState.error" class="category-load-error" role="alert">
+              {{ categoryState.error }}
+              <button type="button" :disabled="categoryState.loading" @click="loadCategories">
+                {{ categoryState.loading ? '重新加载中…' : '重新加载分类' }}
+              </button>
+            </span>
             <span v-else class="field-hint">选择最贴近内容主题的领域，让更多人看到它</span>
           </div>
 
@@ -1300,5 +1311,30 @@ onBeforeUnmount(() => {
   .actions-buttons .btn {
     flex: 1;
   }
+}
+
+.category-load-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: #b45309;
+  font-size: 0.79rem;
+  line-height: 1.6;
+}
+
+.category-load-error button {
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--color-primary);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.category-load-error button:disabled {
+  opacity: 0.6;
 }
 </style>

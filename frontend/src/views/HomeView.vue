@@ -1,13 +1,21 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import PostCard from '../components/PostCard.vue'
 import SkeletonCard from '../components/SkeletonCard.vue'
 import { postApi } from '../api'
-import { DEFAULT_CATEGORIES, categoryEmoji } from '../utils/category'
+import {
+  categories,
+  categoryEmoji,
+  categoryState,
+  loadCategories as loadCategoryRegistry,
+} from '../utils/category'
 
 const PAGE_SIZE = 9
+/** 分类数量超过上限时只展示常用项；多出的分类进入可搜索面板，避免筛选栏无限变长。 */
+const VISIBLE_CATEGORY_LIMIT = 7
+const COLLAPSED_CATEGORY_LIMIT = 6
 
 const SORT_OPTIONS = [
   { value: 'latest', label: '最新', icon: 'clock' },
@@ -18,7 +26,6 @@ const SORT_OPTIONS = [
 const route = useRoute()
 const router = useRouter()
 
-const categories = ref([...DEFAULT_CATEGORIES])
 const posts = ref([])
 const total = ref(0)
 const pages = ref(0)
@@ -31,6 +38,11 @@ const errorMessage = ref('')
 
 const keywordInput = ref('')
 const listAnchor = ref(null)
+const categoryFilterRef = ref(null)
+const moreButtonRef = ref(null)
+const moreSearchRef = ref(null)
+const moreOpen = ref(false)
+const moreQuery = ref('')
 
 let requestId = 0
 
@@ -116,14 +128,9 @@ async function loadPosts() {
 
 async function loadCategories() {
   try {
-    const list = await postApi.categories({ silent: true })
-    if (Array.isArray(list) && list.length) {
-      const merged = list.filter((item) => typeof item === 'string' && item)
-      if (!merged.includes('全部')) merged.unshift('全部')
-      categories.value = merged
-    }
+    await loadCategoryRegistry()
   } catch (e) {
-    // 分类接口失败时沿用内置分类
+    // 失败原因保存在 categoryState.error，下面展示重试入口；不再退回写死的分类名单。
   }
 }
 
@@ -140,8 +147,37 @@ function submitSearch() {
 }
 
 function selectCategory(name) {
+  closeMoreMenu()
   if (name === currentCategory.value) return
   router.push({ path: '/', query: buildQuery({ category: name, page: 1 }) })
+}
+
+function closeMoreMenu(restoreFocus = false) {
+  if (!moreOpen.value) return
+  moreOpen.value = false
+  moreQuery.value = ''
+  if (restoreFocus) nextTick(() => moreButtonRef.value && moreButtonRef.value.focus())
+}
+
+function toggleMoreMenu() {
+  if (moreOpen.value) {
+    closeMoreMenu()
+    return
+  }
+  moreOpen.value = true
+  nextTick(() => moreSearchRef.value && moreSearchRef.value.focus())
+}
+
+function onDocumentPointerDown(event) {
+  if (!moreOpen.value) return
+  const root = categoryFilterRef.value
+  if (root && !root.contains(event.target)) closeMoreMenu()
+}
+
+function onDocumentKeydown(event) {
+  if (event.key !== 'Escape' || !moreOpen.value) return
+  event.preventDefault()
+  closeMoreMenu(true)
 }
 
 function selectSort(sort) {
@@ -193,10 +229,43 @@ const resultSummary = computed(() => {
   return label
 })
 
+const persistentCategories = computed(() => categories.value.filter((item) => !item.isAll))
+
+/**
+ * 分类较多时只保留前六个位置，并把当前选中的长尾分类换入这一行。
+ * 这样当前筛选始终可见，「更多分类」旁的数量也准确代表未直接展示的分类数。
+ */
+const visibleCategories = computed(() => {
+  const list = persistentCategories.value
+  const allItem = categories.value.find((item) => item.isAll)
+  if (list.length <= VISIBLE_CATEGORY_LIMIT) return categories.value
+  const visible = list.slice(0, COLLAPSED_CATEGORY_LIMIT)
+  const selected = list.find((item) => item.name === currentCategory.value)
+  if (selected && !visible.some((item) => item.name === selected.name)) {
+    visible.splice(visible.length - 1, 1, selected)
+  }
+  return allItem ? [allItem, ...visible] : visible
+})
+
+const hiddenCategoryCount = computed(
+  () => persistentCategories.value.length - visibleCategories.value.filter((item) => !item.isAll).length
+)
+
+const hasMoreCategories = computed(() => hiddenCategoryCount.value > 0)
+
+const searchedCategories = computed(() => {
+  const keyword = moreQuery.value.trim().toLowerCase()
+  if (!keyword) return persistentCategories.value
+  return persistentCategories.value.filter((item) =>
+    `${item.name} ${item.emoji}`.toLowerCase().includes(keyword)
+  )
+})
+
 watch(
   () => [route.query.q, route.query.category, route.query.sort, route.query.page],
   () => {
     if (route.path !== '/') return
+    closeMoreMenu()
     syncFromRoute()
     loadPosts()
   },
@@ -205,6 +274,13 @@ watch(
 
 onMounted(() => {
   loadCategories()
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onDocumentKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onDocumentKeydown)
 })
 </script>
 
@@ -249,35 +325,129 @@ onMounted(() => {
         <div class="hero-quick">
           <span class="hero-quick-label">热门领域</span>
           <button
-            v-for="name in categories.filter((item) => item !== '全部').slice(0, 6)"
-            :key="name"
+            v-for="item in categories.filter((entry) => !entry.isAll).slice(0, 6)"
+            :key="item.id"
             type="button"
             class="hero-quick-chip"
-            :class="{ active: currentCategory === name }"
-            @click="selectCategory(name)"
+            :class="{ active: currentCategory === item.name }"
+            @click="selectCategory(item.name)"
           >
-            <span aria-hidden="true">{{ categoryEmoji(name) }}</span>
-            {{ name }}
+            <span aria-hidden="true">{{ item.emoji }}</span>
+            <span class="hero-quick-name" :title="item.name">{{ item.name }}</span>
           </button>
         </div>
       </div>
     </section>
 
     <section ref="listAnchor" class="container browse">
-      <!-- 分类筛选 -->
-      <div class="category-bar" role="tablist" aria-label="按分类筛选">
-        <button
-          v-for="name in categories"
-          :key="name"
-          type="button"
-          role="tab"
-          class="category-chip"
-          :class="{ active: currentCategory === name }"
-          :aria-selected="currentCategory === name"
-          @click="selectCategory(name)"
-        >
-          <span class="category-emoji" aria-hidden="true">{{ categoryEmoji(name) }}</span>
-          <span>{{ name }}</span>
+      <!-- 分类筛选：常用项直出，长尾分类进入可搜索面板 -->
+      <div ref="categoryFilterRef" class="category-filter">
+        <div class="category-bar" role="tablist" aria-label="按分类筛选">
+          <button
+            v-for="item in visibleCategories"
+            :key="item.id"
+            type="button"
+            role="tab"
+            class="category-chip"
+            :class="{ active: currentCategory === item.name }"
+            :aria-selected="currentCategory === item.name"
+            :title="item.name"
+            @click="selectCategory(item.name)"
+          >
+            <span class="category-emoji" aria-hidden="true">{{ item.emoji }}</span>
+            <span class="category-chip-name">{{ item.name }}</span>
+          </button>
+          <button
+            v-if="hasMoreCategories"
+            ref="moreButtonRef"
+            type="button"
+            class="category-chip category-more-trigger"
+            :class="{ 'is-open': moreOpen }"
+            aria-haspopup="dialog"
+            :aria-expanded="moreOpen"
+            aria-controls="category-more-panel"
+            @click="toggleMoreMenu"
+          >
+            <AppIcon name="grid" :size="15" />
+            <span>更多分类</span>
+            <span class="category-more-count">{{ hiddenCategoryCount }}</span>
+            <AppIcon name="chevron-down" :size="14" class="category-more-chevron" />
+          </button>
+        </div>
+
+        <Transition name="category-pop">
+          <section
+            v-if="moreOpen"
+            id="category-more-panel"
+            class="category-more-panel"
+            role="dialog"
+            aria-modal="false"
+            aria-label="全部分类"
+          >
+            <header class="category-more-head">
+              <div>
+                <span class="category-more-eyebrow">分类导航</span>
+                <h3>全部分类</h3>
+              </div>
+              <button type="button" class="category-more-close" aria-label="关闭分类面板" @click="closeMoreMenu(true)">
+                <AppIcon name="close" :size="16" />
+              </button>
+            </header>
+            <div class="category-more-search">
+              <AppIcon name="search" :size="16" />
+              <input
+                ref="moreSearchRef"
+                v-model="moreQuery"
+                type="search"
+                placeholder="搜索分类名称或 emoji…"
+                aria-label="搜索分类"
+                autocomplete="off"
+                maxlength="30"
+              />
+              <button
+                v-if="moreQuery"
+                type="button"
+                class="category-more-clear"
+                aria-label="清空分类搜索"
+                @click="moreQuery = ''; moreSearchRef && moreSearchRef.focus()"
+              >
+                <AppIcon name="close" :size="14" />
+              </button>
+            </div>
+            <div v-if="searchedCategories.length" class="category-more-grid">
+              <button
+                v-for="item in searchedCategories"
+                :key="item.id"
+                type="button"
+                class="category-more-option"
+                :class="{ active: currentCategory === item.name }"
+                :style="currentCategory === item.name ? { background: item.gradient, color: item.ink } : undefined"
+                :aria-pressed="currentCategory === item.name"
+                :title="item.name"
+                @click="selectCategory(item.name)"
+              >
+                <span class="category-more-emoji" aria-hidden="true">{{ item.emoji }}</span>
+                <span class="category-more-name">{{ item.name }}</span>
+                <AppIcon v-if="currentCategory === item.name" name="check" :size="15" />
+              </button>
+            </div>
+            <div v-else class="category-more-empty">
+              <span class="category-more-empty-icon" aria-hidden="true">🔎</span>
+              <p>没有找到“{{ moreQuery.trim() }}”相关的分类</p>
+              <button type="button" @click="moreQuery = ''; moreSearchRef && moreSearchRef.focus()">查看全部分类</button>
+            </div>
+            <footer class="category-more-foot">
+              <AppIcon name="info" :size="14" />
+              共 {{ persistentCategories.length }} 个领域，按后台排序展示
+            </footer>
+          </section>
+        </Transition>
+      </div>
+      <div v-if="categoryState.error" class="category-load-alert" role="status">
+        <AppIcon name="alert-circle" :size="15" />
+        <span>分类暂时加载失败，当前仅显示全部帖子。</span>
+        <button type="button" class="category-retry" :disabled="categoryState.loading" @click="loadCategories">
+          {{ categoryState.loading ? '重试中…' : '重新加载' }}
         </button>
       </div>
 
@@ -650,6 +820,307 @@ onMounted(() => {
   line-height: 1;
 }
 
+.hero-quick-name {
+  display: inline-block;
+  max-width: 8.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.category-filter {
+  position: relative;
+}
+
+.category-chip-name {
+  display: inline-block;
+  max-width: 8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.category-more-trigger {
+  border-style: dashed;
+  border-color: #c7d2fe;
+  background: #f5f3ff;
+  color: var(--color-primary-dark);
+}
+
+.category-more-trigger:hover,
+.category-more-trigger.is-open {
+  border-color: transparent;
+  border-style: solid;
+  background: var(--gradient-brand);
+  color: #fff;
+}
+
+.category-more-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: var(--color-primary-dark);
+  font-size: 0.7rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.category-more-trigger:hover .category-more-count,
+.category-more-trigger.is-open .category-more-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.category-more-chevron {
+  transition: transform var(--transition);
+}
+
+.category-more-trigger.is-open .category-more-chevron {
+  transform: rotate(180deg);
+}
+
+.category-more-panel {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 2px;
+  width: min(560px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid #e7e9f5;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 24px 56px rgba(49, 46, 129, 0.2), 0 6px 16px rgba(30, 41, 59, 0.08);
+}
+
+.category-more-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.category-more-eyebrow {
+  display: block;
+  color: var(--color-primary);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+.category-more-head h3 {
+  margin: 4px 0 0;
+  color: var(--color-text);
+  font-size: 1.08rem;
+  font-weight: 800;
+}
+
+.category-more-close,
+.category-more-clear {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border: none;
+  background: #f8fafc;
+  color: var(--color-text-muted);
+  transition: background-color var(--transition), color var(--transition);
+}
+
+.category-more-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+.category-more-close:hover,
+.category-more-clear:hover {
+  background: #eef2ff;
+  color: var(--color-primary);
+}
+
+.category-more-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  margin-top: 14px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: #f8fafc;
+  color: var(--color-text-muted);
+  transition: border-color var(--transition), box-shadow var(--transition), background-color var(--transition);
+}
+
+.category-more-search:focus-within {
+  border-color: #a5b4fc;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+}
+
+.category-more-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.category-more-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.category-more-clear {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.category-more-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 260px;
+  margin-top: 12px;
+  padding: 2px;
+  overflow-y: auto;
+}
+
+.category-more-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid #eef2f7;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #475569;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 650;
+  text-align: left;
+  transition: border-color var(--transition), background-color var(--transition),
+    box-shadow var(--transition), transform var(--transition);
+}
+
+.category-more-option:hover {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  transform: translateY(-1px);
+}
+
+.category-more-option.active {
+  border-color: transparent;
+  box-shadow: 0 6px 14px rgba(79, 70, 229, 0.2);
+}
+
+.category-more-emoji {
+  flex-shrink: 0;
+  font-size: 1.06rem;
+  line-height: 1;
+}
+
+.category-more-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-more-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 26px 12px 20px;
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.category-more-empty-icon {
+  font-size: 1.7rem;
+}
+
+.category-more-empty p {
+  max-width: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.86rem;
+}
+
+.category-more-empty button {
+  margin-top: 6px;
+  padding: 6px 12px;
+  border: 1px solid #dbe1ff;
+  border-radius: 999px;
+  background: #f5f3ff;
+  color: var(--color-primary-dark);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.category-more-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed #e7e9f5;
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+}
+
+.category-pop-enter-active,
+.category-pop-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  transform-origin: top left;
+}
+
+.category-pop-enter-from,
+.category-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.985);
+}
+
+.category-load-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: fit-content;
+  margin: -2px 0 8px;
+  padding: 8px 12px;
+  border: 1px solid #fde68a;
+  border-radius: 12px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 0.82rem;
+}
+
+.category-retry {
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: #b45309;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.category-retry:disabled {
+  opacity: 0.6;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -853,6 +1324,17 @@ onMounted(() => {
 
   .hero-quick {
     display: none;
+  }
+
+  .category-more-panel {
+    left: 0;
+    width: 100%;
+    padding: 16px;
+    border-radius: 16px;
+  }
+
+  .category-more-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .post-grid {

@@ -28,13 +28,28 @@ CREATE TABLE IF NOT EXISTS forum_user_role (
     KEY idx_user_role_role_id (role_id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户角色关联';
 
+-- 分类由管理员维护；帖子保留分类名称作为易读、稳定的外键，重命名时级联同步。
+CREATE TABLE IF NOT EXISTS forum_category (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '分类 ID',
+    name VARCHAR(50) NOT NULL COMMENT '分类名称（唯一，不能为“全部”）',
+    emoji VARCHAR(16) NOT NULL DEFAULT '🏷️' COMMENT '展示图标',
+    color_start CHAR(7) NOT NULL DEFAULT '#64748B' COMMENT '封面渐变起始色 #RRGGBB',
+    color_end CHAR(7) NOT NULL DEFAULT '#94A3B8' COMMENT '封面渐变结束色 #RRGGBB',
+    sort_order INT NOT NULL DEFAULT 0 COMMENT '展示顺序，越小越靠前',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_category_name (name),
+    KEY idx_category_sort (sort_order, id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '帖子分类';
+
 CREATE TABLE IF NOT EXISTS forum_post (
     id BIGINT NOT NULL AUTO_INCREMENT COMMENT '帖子 ID',
     user_id BIGINT NOT NULL COMMENT '作者 ID',
     title VARCHAR(200) NOT NULL COMMENT '标题',
     summary VARCHAR(500) DEFAULT '' COMMENT '摘要',
     content LONGTEXT NOT NULL COMMENT '正文',
-    category VARCHAR(50) NOT NULL DEFAULT '其他' COMMENT '分类',
+    category VARCHAR(50) NOT NULL COMMENT '分类名称，外键关联 forum_category.name',
     video_url VARCHAR(500) DEFAULT '' COMMENT '视频地址',
     cover_url VARCHAR(500) DEFAULT '' COMMENT '封面地址',
     view_count INT NOT NULL DEFAULT 0 COMMENT '浏览量',
@@ -50,7 +65,9 @@ CREATE TABLE IF NOT EXISTS forum_post (
     KEY idx_post_category (category),
     KEY idx_post_created_at (created_at),
     KEY idx_post_governance (deleted, hidden, pinned, created_at),
-    KEY idx_post_updated_at (updated_at)
+    KEY idx_post_updated_at (updated_at),
+    CONSTRAINT fk_post_category FOREIGN KEY (category) REFERENCES forum_category (name)
+        ON UPDATE CASCADE ON DELETE RESTRICT
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '论坛帖子';
 
 CREATE TABLE IF NOT EXISTS forum_comment (

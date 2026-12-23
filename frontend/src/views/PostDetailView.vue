@@ -8,7 +8,7 @@ import ConfirmModal from '../components/ConfirmModal.vue'
 import { postApi, commentApi } from '../api'
 import { auth, isAdmin, isOwnerOf } from '../store/auth'
 import { showToast } from '../store/toast'
-import { categoryMeta } from '../utils/category'
+import { categoryInk, categoryMeta } from '../utils/category'
 import { formatCount, formatDateTime, parseDate, timeAgo } from '../utils/format'
 
 const route = useRoute()
@@ -45,6 +45,7 @@ function setReplyComposer(el) {
 
 /* ---------------- 展示数据 ---------------- */
 const meta = computed(() => categoryMeta(post.value && post.value.category))
+const categoryTextColor = computed(() => categoryInk(meta.value.colorStart, meta.value.colorEnd))
 const author = computed(() => (post.value && post.value.author) || {})
 const authorName = computed(() => author.value.nickname || author.value.username || '匿名用户')
 const isOwner = computed(() => isOwnerOf(post.value || {}))
@@ -433,7 +434,7 @@ onMounted(() => {
             <RouterLink
               :to="{ path: '/', query: post.category && post.category !== '全部' ? { category: post.category } : {} }"
               class="article-category"
-              :style="{ background: meta.gradient }"
+              :style="{ background: meta.gradient, color: categoryTextColor }"
             >
               <span aria-hidden="true">{{ meta.emoji }}</span>
               {{ post.category || '其他' }}

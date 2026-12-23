@@ -47,6 +47,12 @@ const routes = [
     meta: { title: '帖子管理', requiresAuth: true, requiresAdmin: true },
   },
   {
+    path: '/admin/categories',
+    name: 'admin-categories',
+    component: () => import('../views/AdminCategoriesView.vue'),
+    meta: { title: '分类管理', requiresAuth: true, requiresAdmin: true },
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
     component: () => import('../views/NotFoundView.vue'),

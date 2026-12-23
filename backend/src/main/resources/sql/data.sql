@@ -17,6 +17,17 @@ SELECT u.id, r.id FROM forum_user u INNER JOIN forum_role r ON r.code = 'ROLE_US
 INSERT IGNORE INTO forum_user_role (user_id, role_id)
 SELECT u.id, r.id FROM forum_user u INNER JOIN forum_role r ON r.code = 'ROLE_ADMIN' WHERE u.username = 'admin';
 
+-- 分类是运行时数据，下列记录只是开箱演示的初始分类；管理员可在后台增删改、排序。
+-- 必须先于帖子插入，全新数据库的 forum_post.category 外键需要引用已存在的名称。
+INSERT IGNORE INTO forum_category (id, name, emoji, color_start, color_end, sort_order) VALUES
+(1, '后端开发', '⚙️', '#0f766e', '#14b8a6', 1),
+(2, '前端开发', '🎨', '#2563eb', '#38bdf8', 2),
+(3, '人工智能', '🤖', '#7c3aed', '#d946ef', 3),
+(4, '数据库', '🗄️', '#b45309', '#f59e0b', 4),
+(5, '运维部署', '🚀', '#ea580c', '#fb923c', 5),
+(6, '算法', '🧮', '#4f46e5', '#818cf8', 6),
+(7, '其他', '📚', '#64748b', '#94a3b8', 7);
+
 INSERT IGNORE INTO forum_post (id, user_id, title, summary, content, category, video_url, cover_url, view_count, like_count, comment_count, deleted, created_at, updated_at) VALUES
 (1, 1, 'Spring Boot 3 + MyBatis-Plus 实战笔记', '从项目搭建、统一响应到分页与逻辑删除，记录我在知享论坛后端开发中的实战经验。', '最近在做一个知识分享论坛的后端，技术栈选的是 Spring Boot 3 + MyBatis-Plus + MySQL + Redis。
 

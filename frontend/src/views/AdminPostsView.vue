@@ -4,9 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import UserAvatar from '../components/UserAvatar.vue'
-import { adminApi, postApi } from '../api'
+import { adminApi } from '../api'
 import { showToast } from '../store/toast'
-import { DEFAULT_CATEGORIES, categoryMeta } from '../utils/category'
+import {
+  categoryMeta,
+  categoryOptions as categories,
+  loadCategories as loadCategoryRegistry,
+} from '../utils/category'
 import { formatCount, formatDateTime, timeAgo } from '../utils/format'
 
 const PAGE_SIZE = 10
@@ -54,7 +58,6 @@ const router = useRouter()
 
 const stats = ref(null)
 const statsError = ref('')
-const categories = ref([...DEFAULT_CATEGORIES])
 const posts = ref([])
 const total = ref(0)
 const pages = ref(0)
@@ -155,12 +158,10 @@ async function loadStats() {
 
 async function loadCategories() {
   try {
-    const list = await postApi.categories({ silent: true })
-    if (Array.isArray(list) && list.length) {
-      categories.value = list.filter((item) => typeof item === 'string' && item && item !== '全部')
-    }
+    // 进入或重试治理台时刷新一次共享注册表，管理员在其他标签页调整分类后筛选项不会停留在旧名单。
+    await loadCategoryRegistry({ force: true })
   } catch (e) {
-    // 分类接口异常不影响治理列表，保留内置分类供筛选
+    // 注册表保留上次成功的数据；加载失败不阻断帖子治理列表。
   }
 }
 
@@ -522,11 +523,17 @@ onMounted(() => {
                 <p>共找到 <strong>{{ total }}</strong> 篇符合条件的帖子</p>
               </div>
             </div>
-            <button type="button" class="btn btn-outline btn-sm refresh-btn" :disabled="loading || busy" @click="refreshAll()">
-              <span v-if="loading" class="spinner"></span>
-              <AppIcon v-else name="restore" :size="15" />
-              刷新
-            </button>
+            <div class="panel-head-actions">
+              <RouterLink to="/admin/categories" class="btn btn-primary btn-sm manage-category-btn">
+                <AppIcon name="tag" :size="15" />
+                分类管理
+              </RouterLink>
+              <button type="button" class="btn btn-outline btn-sm refresh-btn" :disabled="loading || busy" @click="refreshAll()">
+                <span v-if="loading" class="spinner"></span>
+                <AppIcon v-else name="restore" :size="15" />
+                刷新
+              </button>
+            </div>
           </div>
 
           <div class="filter-area">
@@ -1167,6 +1174,19 @@ onMounted(() => {
 .refresh-btn .spinner {
   width: 14px;
   height: 14px;
+}
+
+.panel-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 9px;
+}
+
+.manage-category-btn {
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .filter-area {

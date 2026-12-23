@@ -91,4 +91,12 @@ export const adminApi = {
   restore: (id) => http.post(`/admin/posts/${id}/restore`, null, { silent: true }),
   /** 批量执行同一治理动作，任一帖子不合法时后端整体回滚 */
   batch: (ids, action) => http.post('/admin/posts/batch', { ids, action }, { silent: true }),
+  /** 分类管理列表，含各分类下全部未物理删除的帖子数量 */
+  categories: (config = {}) => http.get('/admin/categories', { silent: true, ...config }),
+  /** 新增分类；名称、emoji、首尾颜色和排序由后端校验 */
+  createCategory: (payload) => http.post('/admin/categories', payload, { silent: true }),
+  /** 编辑分类；重命名会同步所有历史帖子的 category 并清理详情缓存 */
+  updateCategory: (id, payload) => http.put(`/admin/categories/${id}`, payload, { silent: true }),
+  /** 删除未被任何帖子引用的分类；存在帖子或仅剩最后一个分类时后端拒绝 */
+  removeCategory: (id) => http.delete(`/admin/categories/${id}`, { silent: true }),
 }

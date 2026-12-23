@@ -4,8 +4,12 @@ import Navbar from './components/Navbar.vue'
 import ToastHost from './components/ToastHost.vue'
 import { auth, setUser, clearAuth } from './store/auth'
 import { authApi } from './api'
+import { loadCategories } from './utils/category'
 
 onMounted(async () => {
+  // 分类注册表供首页、帖子卡片和详情共用。提前预热，直接打开详情页也能取得后台配置的图标/渐变。
+  // 页面会读取 categoryState.error 并允许重试，所以这里不让分类请求失败阻断登录态刷新。
+  loadCategories().catch(() => {})
   // 刷新页面后，用本地 token 静默刷新一次用户信息；token 失效则由拦截器清理并跳转登录
   if (!auth.token) return
   try {

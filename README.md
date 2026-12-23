@@ -2,7 +2,7 @@
 
 > 分享知识，连接思考。
 
-「知享」是一个前后端分离的知识分享论坛：用户可以在社区发布图文与视频知识帖，按分类浏览、搜索、排序，浏览帖子详情，点赞、评论（支持 Emoji 与一级回复），并上传视频作为帖子内容的一部分；管理员另有帖子治理工作台，可置顶、下架、批量处理并恢复误删帖子。
+「知享」是一个前后端分离的知识分享论坛：用户可以在社区发布图文与视频知识帖，按动态分类浏览、搜索、排序，浏览帖子详情，点赞、评论（支持 Emoji 与一级回复），并上传视频作为帖子内容的一部分；管理员另有帖子治理工作台和分类管理页，可置顶、下架、批量处理、恢复误删帖子，并在线维护分类的名称、图标、渐变配色与顺序。
 
 - 前端：<http://localhost:5173>
 - 后端 API：<http://localhost:8080/api>
@@ -12,7 +12,7 @@
 
 ## 一、项目简介
 
-论坛定位为技术/学习类知识分享社区，核心内容形态是「标题 + 摘要 + 正文（保留换行）+ 可选视频 + 可选封面」，内容运营由独立的管理员帖子工作台承接。后端使用 Spring Boot 3.4 + MyBatis-Plus + MySQL + Redis，前端使用 Vue 3 + Vite + Vue Router + Axios，全部采用自定义 CSS 实现现代清爽的知识社区风格，不依赖 Element Plus、Pinia 或外部字体/图片 CDN。
+论坛定位为技术/学习类知识分享社区，核心内容形态是「标题 + 摘要 + 正文（保留换行）+ 可选视频 + 可选封面」，内容运营由管理员帖子工作台与动态分类管理共同承接。后端使用 Spring Boot 3.4 + MyBatis-Plus + MySQL + Redis，前端使用 Vue 3 + Vite + Vue Router + Axios，全部采用自定义 CSS 实现现代清爽的知识社区风格，不依赖 Element Plus、Pinia 或外部字体/图片 CDN。
 
 ---
 
@@ -21,13 +21,14 @@
 - **用户与权限**：注册、登录、退出、自动登录；密码使用 BCrypt 哈希存储；登录/注册成功后签发 HMAC-SHA256 JWT（默认 7 天），服务端不保存正常会话副本，Redis 只记录已退出令牌的 `jti` 拒绝名单。角色存在 MySQL（`ROLE_USER`、`ROLE_ADMIN`），不写进 JWT；权限由后端 Spring Security 无状态过滤器链按数据库实时角色判定，页面按钮只是能力提示。
 - **知识帖**：发布、编辑、删除（逻辑删除）；仅作者本人可编辑或删除自己的帖子，管理员不能代改他人内容；支持标题、摘要、正文、分类、视频、封面。管理员另有集中治理入口，不会绕过作者身份边界去篡改正文。
 - **管理员帖子工作台**：`admin` 登录后可从桌面导航「管理后台」或移动菜单「帖子管理后台」进入 `/admin/posts`。顶部显示有效帖子、已发布、已置顶、已下架、回收站数量及累计浏览/点赞/评论；支持按标题/内容/作者搜索、分类、状态页签、排序与分页，以及查看互动数据、置顶/取消置顶、下架/重新上架、移入回收站/恢复、批量操作和危险操作确认。下架帖子仅管理员可见；回收站恢复保留原置顶/下架标记与评论数据。
-- **浏览与发现**：分类筛选（全部/后端开发/前端开发/人工智能/数据库/运维部署/算法/其他）、关键词搜索（标题/摘要/正文）、最新/热门/最多浏览排序、分页、响应式卡片网格。公开列表只展示未删除且未下架的内容，管理员置顶的有效帖子优先出现在前面，并在封面显示橙色「置顶」标记。
+- **动态分类管理**：分类不再是写死的枚举。`forum_category` 是唯一数据源，管理员从帖子工作台的「分类管理」或 `/admin/categories` 进入独立工作台，可新增、改名、替换 emoji、设置渐变起止色（`#RRGGBB` 实时预览）与排序值（越小越靠前），并可删除未被任何帖子引用的分类（系统至少保留一个）。编辑弹层会实时计算渐变色与文字的对比度，缺少展示余量的低对比度配色会给出提示，浅色渐变则自动切换为深色文字，使首页筛选、帖子卡片、详情页和管理后台保持一致可读。首页、发布页下拉、卡片/详情外观以及管理后台筛选统一读取后端注册表；分类变更后无需重新构建或刷新页面即可看到新元数据，帖子数据通过受外键保护的分类名称随改名级联。
+- **浏览与发现**：分类筛选（「全部」加后台当前启用的分类，初始为后端开发/前端开发/人工智能/数据库/运维部署/算法/其他）、关键词搜索（标题/摘要/正文）、最新/热门/最多浏览排序、分页、响应式卡片网格。当启用分类超过 7 个时，首页只直接展示「全部」和前 6 个常用分类，其余收入可搜索的「更多分类」浮层；当前选中的长尾分类会保留为可见标签，浮层支持按名称或 emoji 搜索、空态以及键盘 ESC 关闭。公开列表只展示未删除且未下架的内容，管理员置顶的有效帖子优先出现在前面，并在封面显示橙色「置顶」标记。
 - **帖子详情**：正文保留换行分段展示；视频使用浏览器原生播放器播放（支持封面 poster）；无视频时显示封面；浏览量通过 Redis 计数并定时回写。已下架或已进入回收站的帖子对普通用户按不存在处理，不能打开详情、点赞或评论。
 - **点赞**：登录用户可切换点赞/取消点赞，点赞数同步更新，重复点赞有唯一键约束兜底。
 - **评论**：支持 Emoji 选择器、一级回复（对回复再回复会归并到根评论）；评论作者和管理员可以删除评论，评论数同步维护。
 - **视频与图片上传**：图片 ≤ 5MB（jpg/jpeg/png/gif/webp），视频 ≤ 200MB（mp4/webm/ogg/mov）；按年月目录存储，带上传进度与预览；也支持直接填写外部视频地址。
 - **统一接口与体验**：统一响应体、中文错误提示、受保护接口统一返回 401/403 JSON、无凭证 Cookie 的无状态 CORS、加载/空数据/错误状态、Toast 提示、移动端适配。
-- **初始化**：数据库与表由后端启动时的 SQL 脚本自动创建/初始化，种子数据幂等，内置演示账号与示例帖；既有数据库启动时会幂等补齐管理员所需的 `pinned`、`hidden` 字段和索引，不要求手工删库。
+- **初始化与旧库升级**：数据库与表由后端启动时的 SQL 脚本自动创建/初始化，种子数据幂等，内置演示账号、7 个有主题色和 emoji 的初始分类及示例帖；既有数据库启动时会幂等补齐 `pinned`、`hidden` 字段和索引，并把旧帖使用的分类迁入 `forum_category`、最终建立外键，不要求手工删库。
 
 ---
 
@@ -87,19 +88,19 @@ knowledge-forum/
 │     │  ├─ KnowledgeForumApplication.java
 │     │  ├─ common/              # Result、PageResult、BusinessException、GlobalExceptionHandler、UserContext
 │     │  ├─ config/              # SecurityConfig、WebConfig、RedisCacheConfig、JacksonConfig、SchedulingConfig、PostSchemaMigration
-│     │  ├─ controller/          # AuthController、PostController、CommentController、UploadController、AdminPostController
-│     │  ├─ dto/                 # 通用请求/响应对象，以及管理后台的 AdminPostVO、PostFlagsRequest 等
-│     │  ├─ entity/              # User、Post、Comment、PostLike
-│     │  ├─ mapper/              # UserMapper、PostMapper、CommentMapper、PostLikeMapper、UserRoleMapper、AdminPostMapper
+│     │  ├─ controller/          # AuthController、PostController、CommentController、UploadController、AdminPostController、AdminCategoryController
+│     │  ├─ dto/                 # 通用请求/响应对象，以及管理后台的 AdminPostVO、CategoryVO、AdminCategoryVO 等
+│     │  ├─ entity/              # User、Post、Comment、PostLike、Category
+│     │  ├─ mapper/              # UserMapper、PostMapper、CommentMapper、PostLikeMapper、UserRoleMapper、AdminPostMapper、CategoryMapper
 │     │  ├─ security/            # JwtTokenService（签发/验签）、JwtAuthenticationFilter（JWT + 实时角色 → SecurityContext）
-│     │  ├─ service/             # AuthService、PostService、PostCacheService、CommentService、UploadService、ViewCountService、AdminPostService
+│     │  ├─ service/             # AuthService、PostService、PostCacheService、CommentService、UploadService、ViewCountService、AdminPostService、CategoryService
 │     │  └─ task/                # ViewCountSyncTask（浏览量定时落库）
 │     ├─ main/resources/
 │     │  ├─ application.yml      # 端口、数据源、Redis、上传目录等配置
 │     │  └─ sql/
 │     │     ├─ schema.sql        # 建表脚本（CREATE TABLE IF NOT EXISTS）
 │     │     └─ data.sql          # 种子数据（INSERT IGNORE）
-│     └─ test/java/com/knowledgeforum/            # security/（JWT、过滤器）与 service/（认证流程、管理员治理）单元测试
+│     └─ test/java/com/knowledgeforum/            # security/（JWT、过滤器）与 service/（认证流程、帖子治理、动态分类）单元测试
 └─ frontend/
    ├─ package.json
    ├─ package-lock.json
@@ -111,7 +112,8 @@ knowledge-forum/
       ├─ api/                    # http.js、index.js（authApi、postApi、commentApi、uploadApi、adminApi）
       ├─ store/                  # auth.js（reactive + localStorage）
       ├─ components/             # Navbar、EmojiPicker、Toast 等
-      ├─ views/                  # HomeView、PostDetailView、PostEditorView、AdminPostsView、LoginView、RegisterView、404
+      ├─ utils/category.js       # 动态分类注册表（响应式缓存、加载状态、emoji/颜色查询）
+      ├─ views/                  # HomeView、PostEditorView、PostDetailView、AdminPostsView、AdminCategoriesView、登录/注册/404
       ├─ router/
       └─ assets/ 或 styles/      # 自定义 CSS
 ```
@@ -120,11 +122,11 @@ knowledge-forum/
 
 ### 后端新人阅读顺序
 
-1. `KnowledgeForumApplication.java` 和 `config/`：先看 `SecurityConfig`、`security/JwtTokenService`、`security/JwtAuthenticationFilter`、`WebConfig`、`RedisCacheConfig`、`JacksonConfig`，理解默认拒绝规则、JWT 签发/验签、Redis 撤销检查、实时角色校验、统一 JSON 401/403、时间格式、缓存和静态资源映射；`PostSchemaMigration` 负责旧库的治理字段和索引升级。
-2. `src/main/resources/sql/schema.sql`、`data.sql` 与 `entity/`、`mapper/`：掌握业务表、`forum_role` / `forum_user_role` 关联表、旧库升级回填，以及 MyBatis-Plus 逻辑删除、唯一约束和并发更新。`AdminPostMapper` 的治理查询有意显式写 `deleted` 条件，以便查看和恢复回收站中的记录，不影响普通查询的逻辑删除边界。
-3. `controller/` → `service/`：按接口从 `AuthController`、`PostController`、`CommentController`、`UploadController` 往下追；核心流程集中在 `AuthService`、`PostService`、`PostCacheService`、`CommentService`、`UploadService`、`ViewCountService`。管理后台沿 `AdminPostController` → `AdminPostService` → `AdminPostMapper` 阅读，关注状态校验、批量事务、统计口径和 `evict` 缓存失效。
+1. `KnowledgeForumApplication.java` 和 `config/`：先看 `SecurityConfig`、`security/JwtTokenService`、`security/JwtAuthenticationFilter`、`WebConfig`、`RedisCacheConfig`、`JacksonConfig`，理解默认拒绝规则、JWT 签发/验签、Redis 撤销检查、实时角色校验、统一 JSON 401/403、时间格式、缓存和静态资源映射；`PostSchemaMigration` 负责旧库的治理字段、索引、分类回填和外键升级。
+2. `src/main/resources/sql/schema.sql`、`data.sql` 与 `entity/`、`mapper/`：掌握业务表、`forum_category` 与帖子分类外键、`forum_role` / `forum_user_role` 关联表、旧库升级回填，以及 MyBatis-Plus 逻辑删除、唯一约束和并发更新。`AdminPostMapper` 的治理查询有意显式写 `deleted` 条件，以便查看和恢复回收站中的记录，不影响普通查询的逻辑删除边界。
+3. `controller/` → `service/`：按接口从 `AuthController`、`PostController`、`CommentController`、`UploadController` 往下追；核心流程集中在 `AuthService`、`PostService`、`PostCacheService`、`CommentService`、`UploadService`、`ViewCountService`。管理后台沿 `AdminPostController` → `AdminPostService` → `AdminPostMapper` 阅读，关注状态校验、批量事务、统计口径和 `evict` 缓存失效；分类沿 `CategoryService` → `CategoryMapper` 以及 `PostSchemaMigration` 阅读，关注名称外键、引用保护、删除边界和改名后的详情缓存失效。
 4. 公共层 `common/` 和 `dto/`：`Result`/`PageResult` 是统一响应格式，`UserContext` 从本次请求的 Spring Security 主体读取当前用户，`requireAdmin` 在业务层再次断言管理员身份；`GlobalExceptionHandler` 负责异常转统一 HTTP 状态。
-5. 关键 Redis key：`forum:jwt:revoked:<jti>`（已退出 JWT 的拒绝标记，TTL 对齐该令牌的剩余有效期，最长 7 天）、`postDetail::<id>`（帖子详情缓存，含 `pinned` 等公开字段，30 分钟）、`forum:post:views:<id>`（待落库浏览量）、`forum:post:views:dirty`（待同步帖子集合）。管理后台的置顶、下架、删除和恢复都会失效对应详情缓存，没有新增管理缓存 key。
+5. 关键 Redis key：`forum:jwt:revoked:<jti>`（已退出 JWT 的拒绝标记，TTL 对齐该令牌的剩余有效期，最长 7 天）、`postDetail::<id>`（帖子详情缓存，含 `pinned` 等公开字段，30 分钟）、`forum:post:views:<id>`（待落库浏览量）、`forum:post:views:dirty`（待同步帖子集合）。管理后台的置顶、下架、删除和恢复都会失效对应详情缓存；分类改名会失效引用该分类的全部帖子详情缓存，分类本身始终读数据库，没有新增管理缓存 key。
 
 > 后端实体、DTO、统一响应和异常处理已使用 Lombok（`@Data`、`@NoArgsConstructor`、`@AllArgsConstructor`、`@Slf4j` 等）。在 IDE 中需要安装并启用 Lombok 插件，否则源码里看不到自动生成的 getter/setter，但不影响 Maven 编译。
 
@@ -152,9 +154,10 @@ knowledge-forum/
 
 - 地址：`localhost:3306`，用户名 `root`，密码 `root`。
 - 数据库：`knowledge_forum`。JDBC URL 带有 `createDatabaseIfNotExist=true`，首次启动会自动建库。
-- 表：`forum_user`、`forum_role`、`forum_user_role` 以及 `forum_post`、`forum_comment`、`forum_post_like`，字符集 `utf8mb4`（支持 Emoji）。角色表与用户角色关联表由 `schema.sql` 自动创建，`data.sql` 幂等写入 `ROLE_USER` / `ROLE_ADMIN`，并为升级后的既有用户补齐普通用户角色、为 `admin` 补齐管理员角色。
+- 表：`forum_user`、`forum_role`、`forum_user_role`、`forum_category` 以及 `forum_post`、`forum_comment`、`forum_post_like`，字符集 `utf8mb4`（支持 Emoji）。角色表与用户角色关联表由 `schema.sql` 自动创建，`data.sql` 幂等写入 `ROLE_USER` / `ROLE_ADMIN`，并为升级后的既有用户补齐普通用户角色、为 `admin` 补齐管理员角色。
 - **数据库、表与种子数据由 SQL 初始化脚本自动创建**：后端启动时 `spring.sql.init.mode=always`，依次执行 `classpath:sql/schema.sql` 与 `classpath:sql/data.sql`；脚本使用 `CREATE TABLE IF NOT EXISTS`、`INSERT IGNORE`，可重复执行。
 - **管理员字段与旧库升级**：`forum_post` 含 `pinned`（置顶）和 `hidden`（下架）两个 `TINYINT NOT NULL DEFAULT 0` 标记，并建有 `idx_post_governance(deleted, hidden, pinned, created_at)` 与 `idx_post_updated_at(updated_at)`。`schema.sql` 服务新库；既有数据库启动时由 `PostSchemaMigration` 查询 `information_schema`，仅对缺失的列/索引执行 `ALTER TABLE`，重复启动无副作用，已有帖子默认不置顶、不下架。
+- **分类表与引用完整性**：`forum_category` 以 `name` 为唯一键，包含 `emoji`、`color_start`、`color_end`、`sort_order`、`created_at`、`updated_at`；`forum_post.category` 通过 `fk_post_category` 引用它，`ON UPDATE CASCADE / ON DELETE RESTRICT`。`PostSchemaMigration` 会为旧库创建分类表、把旧帖使用的未知分类补进表并赋予通用中性配色，再把缺失的默认分类补齐，最后在缺少外键时建立约束。删除分类前业务层仍会检查引用数量并拒绝删除最后一个分类；物理删除由外键 `RESTRICT` 再做一次数据库兜底，改名时同步失效该分类下帖子详情缓存。
 - 默认连接配置写在 `backend/src/main/resources/application.yml` 中，若本机 MySQL 密码或端口不同，请修改该文件（保持 DB 名 `knowledge_forum` 即可）。
 
 ### 2. Redis
@@ -308,7 +311,7 @@ npm run build
 | `demo` | `123456` | 极客阿明 | `ROLE_USER` |
 | `momo` | `123456` | 前端喵 | `ROLE_USER` |
 
-登录页也会提示演示账号。`admin` 同时拥有 `ROLE_USER` 与 `ROLE_ADMIN`，可验收管理员删除他人帖子/评论以及 `/admin/posts` 帖子管理工作台的全部治理动作；`demo`、`momo` 或新注册账号是普通用户，看不到管理入口，直接调用管理接口也会被拒绝。示例帖共 3 篇（后端开发、前端开发、人工智能），初始均未置顶、未下架；其中人工智能示例帖带有示例视频地址 <https://www.w3schools.com/html/mov_bbb.mp4>；示例评论包含 `👍`、`😄` 等 Emoji 以及一条回复。
+登录页也会提示演示账号。`admin` 同时拥有 `ROLE_USER` 与 `ROLE_ADMIN`，可验收管理员删除他人帖子/评论、`/admin/posts` 帖子治理以及 `/admin/categories` 动态分类管理；`demo`、`momo` 或新注册账号是普通用户，看不到管理入口，直接调用管理接口也会被拒绝。初始有 7 个分类：后端开发 ⚙️、前端开发 🎨、人工智能 🤖、数据库 🗄️、运维部署 🚀、算法 🧮、其他 📚，各自带不同的渐变色与排序值。示例帖共 3 篇（后端开发、前端开发、人工智能），初始均未置顶、未下架；其中人工智能示例帖带有示例视频地址 <https://www.w3schools.com/html/mov_bbb.mp4>；示例评论包含 `👍`、`😄` 等 Emoji 以及一条回复。
 
 ---
 
@@ -327,7 +330,7 @@ npm run build
 | 认证 | POST | `/api/auth/logout` | 是 | 退出登录，将当前 JWT 的 `jti` 加入 Redis 拒绝名单至其自然过期；不影响同账号其他设备的令牌，重复退出幂等 |
 | 认证 | GET | `/api/auth/me` | 是 | 获取当前登录用户 `UserVO` |
 | 帖子 | GET | `/api/posts` | 否 | 公开分页列表；参数 `page`、`size`(默认 9，上限 50)、`category`（空或「全部」不过滤）、`keyword`（标题/摘要/正文模糊匹配）、`sort`（`latest` 默认 / `hot` / `views`）；只含未删除且未下架帖子，置顶帖优先展示 |
-| 帖子 | GET | `/api/posts/categories` | 否 | 分类数组：`["全部","后端开发","前端开发","人工智能","数据库","运维部署","算法","其他"]` |
+| 帖子 | GET | `/api/posts/categories` | 否 | 动态分类注册表 `CategoryVO[]`，按 `sortOrder`、`id` 升序；每项为 `{ id, name, emoji, colorStart, colorEnd, sortOrder }`，不泄漏管理字段与引用统计；前端自行在最前面拼「全部」筛选项 |
 | 帖子 | GET | `/api/posts/{id}` | 可选 | 公开帖子详情 `PostDetailVO`；不存在、已删或已下架统一 404；每次访问浏览量 +1（Redis 计数）；带有效 Token 时 `liked` 表示当前用户是否已点赞 |
 | 帖子 | POST | `/api/posts` | 是 | 发布帖子；body `{ title(≤200,必填), summary(≤500), content(≤50000,必填), category(必填), videoUrl(≤500), coverUrl(≤500) }` |
 | 帖子 | PUT | `/api/posts/{id}` | 是 | 编辑帖子（仅作者，否则 403）；body 同发布 |
@@ -344,6 +347,10 @@ npm run build
 | 管理后台 | DELETE | `/api/admin/posts/{id}` | 管理员 | 将帖子移入回收站（逻辑删除，保留点赞/评论数据）；不存在 404，已在回收站 400 |
 | 管理后台 | POST | `/api/admin/posts/{id}/restore` | 管理员 | 从回收站恢复并返回 `AdminPostVO`，保留原置顶/下架标记；不存在 404，不在回收站 400 |
 | 管理后台 | POST | `/api/admin/posts/batch` | 管理员 | body `{ ids: number[]（1–100，去重）, action: "PIN"｜"UNPIN"｜"HIDE"｜"UNHIDE"｜"DELETE"｜"RESTORE" }`，返回 `{ action, affected }`；整批在同一事务，任一帖子不存在或状态不允许则全部回滚并返回对应 400/404，不会部分成功 |
+| 管理后台 | GET | `/api/admin/categories` | 管理员 | 分类管理列表 `AdminCategoryVO[]`，按 `sortOrder`、`id` 升序；公开字段之外含 `postCount`（含已下架与回收站中被引用的帖子）、`createdAt`、`updatedAt` |
+| 管理后台 | POST | `/api/admin/categories` | 管理员 | 新增分类，body `{ name, emoji, colorStart, colorEnd, sortOrder? }`；校验名称非空且 ≤50、不能为「全部」且不可重名，emoji 非空且 ≤16，颜色为 `#RRGGBB`（保存时统一大写），排序值 0–9999，缺省取当前最大值 +1；返回 `AdminCategoryVO`，重名 409 |
+| 管理后台 | PUT | `/api/admin/categories/{id}` | 管理员 | 编辑分类，body 同新增；找不到 404，重名 409；改名会通过外键级联更新所有引用帖（包括下架/回收站）并失效对应帖子详情缓存，返回 `AdminCategoryVO` |
+| 管理后台 | DELETE | `/api/admin/categories/{id}` | 管理员 | 删除未被引用的非末尾分类并返回成功；找不到 404，仍有帖子引用返回 409 且提示引用数量，仅剩一个分类返回 400；页面对不能删除的项禁用按钮并说明原因 |
 
 主要返回对象：
 
@@ -355,6 +362,8 @@ npm run build
 - `AdminPostVO`：管理列表行，含 `id, title, summary, category, coverUrl, author, viewCount, likeCount, commentCount, pinned, hidden, deleted, status, createdAt, updatedAt`。`status` 优先表示 `deleted`（回收站），否则 `hidden` 为已下架，否则为 `published`；`pinned` 可同时为 true。为控制载荷不返回正文，摘要为空时由正文生成摘要。
 - `AdminPostStatsVO`：`{ total, published, pinned, hidden, deleted, totalViews, totalLikes, totalComments }`，其中 `total = published + hidden`（前者含已置顶的有效帖，`pinned` 是其中子集），`deleted` 单列。
 - `PostFlagsRequest`、`BatchPostActionRequest`、`BatchActionResult`：管理治理请求/结果，见上表；“回收站中的帖子请先恢复再操作”，对回收站记录调用 flags 返回 400。
+- `CategoryVO`：`{ id, name, emoji, colorStart, colorEnd, sortOrder }`；公开列表、首页筛选、发布/编辑页下拉以及 `PostCard`/详情分类色彩统一来自它。
+- `AdminCategoryVO`：在 `CategoryVO` 基础上增加 `{ postCount, createdAt, updatedAt }`；引用计数用于页面显示「N 篇帖子」和解释为什么删除被禁用。
 
 > 列表摘要（summary）为空时由正文截取前 120 字符自动生成；更多细节（校验规则、缓存与浏览量同步策略等）以 `SPEC.md` 为准。
 
@@ -364,6 +373,14 @@ npm run build
 - **工作台能力**：深色渐变管理员工作台头部、五张状态统计卡（有效帖子/已发布/已置顶/已下架/回收站）和累计浏览、点赞、评论；搜索框匹配标题/摘要/内容/作者；分类、状态页签、排序 `latest/updated/hot/views`、分页；表格列出互动数据、状态、置顶/下架标记与更新时间；行内和批量操作覆盖置顶、取消置顶、下架、重新上架、删除、恢复。删除/下架等危险操作经统一确认弹窗，结果用 Toast 反馈，空态、加载态、错误态齐全，移动端卡片化布局不产生页面横向溢出。
 - **可见性**：公开列表/详情/评论/点赞只接受未删除且未下架帖子；下架后首页消失、直达详情 404，已有点赞和评论不丢失；再次上架后恢复展示。置顶只改变公开列表优先级并显示角标，不伪造互动数据。管理员工作台仍可查看已下架和回收站内容；恢复不会自动发布或清除原有 pinned/hidden 标记。
 - **一致性与缓存**：置顶/下架/删除/恢复、批量完成后失效对应 `postDetail::<id>` 缓存；管理员统计与列表以数据库为准。批量动作在单个事务内执行，失败不会留下半完成状态。`AdminPostServiceTest` 覆盖查询筛选排序、统计口径、置顶/下架幂等、回收站恢复、缓存失效、批量去重与状态错误、越权兜底等 14 项。
+
+### 动态分类工作台与同步语义
+
+- **入口**：`admin` 在帖子工作台头部点「分类管理」，或直接访问 `/admin/categories`（同样受 `requiresAdmin` 路由守卫；后端所有 `/api/admin/categories/**` 都要求实时 `ROLE_ADMIN`，匿名 401、普通用户 403，Service 入口再次 `requireAdmin()`）。
+- **页面能力**：顶部概览显示分类总数、被引用的帖子数、尚未使用的分类数。分类可按卡片或紧凑列表查看并记住本机偏好，列表会展示色值、引用数、更新时间与锁定原因；搜索框可按名称、emoji 或色值即时过滤，并提供匹配数量、空态与清空搜索。新增/编辑弹层支持名称、emoji 快捷选择、排序、渐变起止色选色器与手输 `#RRGGBB` 的标准化大写色值、推荐配色与实时封面预览；重名、非法颜色、空名称、越界排序均有中文行内校验。名称会给出 2–8 字的软性可读性建议（仍允许保存到后端上限 50 字），配色会按 WCAG 相对亮度公式显示实时对比度：达到 4.5:1 为清晰，不足时建议加深背景或换用全部通过白字 AA 的 8 组推荐配色；浅色渐变自动改用深墨色文字。删除使用统一确认弹窗并说明不可恢复。
+- **删除保护**：引用计数覆盖该分类下所有状态的帖子（正常、置顶、下架、回收站）；有引用时前端禁用删除，后端仍独立返回 409 并给出数量，调整这些帖子分类后才允许删除。至少保留一个分类，避免发布页没有可选值。外键 `ON DELETE RESTRICT` 是最后一道一致性保护。
+- **运行时注册表**：`frontend/src/utils/category.js` 用 Vue 响应式状态缓存后端列表，并从同一个注册表派生 emoji、渐变与文字墨色（`categoryMeta()`、`categoryGradient()`、`categoryTextTone()`、`categoryInk()`）。前者用相对亮度比较深墨色 `#0f172a` 与白色的对比度，仅在深色方案达 AA 且更清晰时自动切换；`PostCard`、`PostDetailView`、`AdminCategoriesView` 共用同一判定，不再为浅色渐变直接叠白字。`App.vue` 启动时只发一次加载请求；首页筛选、发布/编辑表单和管理表筛选都消费它；管理员创建/改名后更新该注册表，跨页面立即生效，无需改前端代码或重新构建。直接刷新任何页面仍会重新拉取后端数据。
+- **一致性与迁移**：分类名称是帖子与分类之间的业务外键（`forum_post.category → forum_category.name`）；改名在同一数据库更新中级联到全部帖子并逐篇清除详情缓存。历史帖子若带旧分类，迁移会动态补建缺失分类并回填关系，不会把未知旧分类静默改成「其他」。`CategoryServiceTest` 10 项覆盖权限、规范化、重名校验、删除保护、改名清缓存等。
 
 ### 安全边界与可见效果
 
@@ -435,7 +452,7 @@ DROP DATABASE IF EXISTS knowledge_forum;
 
 ### 安全相关测试
 
-- **单元测试**（无需启动数据库或 Redis）：在 `backend/` 执行 `mvn test`。`JwtTokenServiceTest` 7 项验证 HS256 签发字段/随机 `jti`、篡改与错误密钥、过期、issuer/audience、缺失声明及弱密钥快速失败；`JwtAuthenticationFilterTest` 7 项验证有效 JWT + 实时数据库角色、缺少 Bearer、过期/撤销、空角色、Redis/角色查询异常的 fail-closed 与上下文清理；`AuthServiceJwtTest` 8 项验证登录/注册不写会话、有效令牌恢复最新用户、拒绝名单命中/未知/异常、仅撤销当前 `jti`、退出忽略无效/过期令牌；`AdminPostServiceTest` 14 项验证管理查询筛选排序、统计口径、置顶/下架、缓存失效、回收站恢复、批量去重/事务性和越权兜底。当前全量 36 项测试全部通过，0 失败/0 错误/0 跳过。
+- **单元测试**（无需启动数据库或 Redis）：在 `backend/` 执行 `mvn test`。`JwtTokenServiceTest` 7 项验证 HS256 签发字段/随机 `jti`、篡改与错误密钥、过期、issuer/audience、缺失声明及弱密钥快速失败；`JwtAuthenticationFilterTest` 7 项验证有效 JWT + 实时数据库角色、缺少 Bearer、过期/撤销、空角色、Redis/角色查询异常的 fail-closed 与上下文清理；`AuthServiceJwtTest` 8 项验证登录/注册不写会话、有效令牌恢复最新用户、拒绝名单命中/未知/异常、仅撤销当前 `jti`、退出忽略无效/过期令牌；`AdminPostServiceTest` 14 项验证管理查询筛选排序、统计口径、置顶/下架、缓存失效、回收站恢复、批量去重/事务性和越权兜底；`CategoryServiceTest` 10 项验证管理员权限、输入规范化、重名保护、删除引用保护、保留末尾分类、改名更新引用并清理缓存。当前全量 **46 项**测试全部通过，0 失败/0 错误/0 跳过。
 - **前后端构建**：`backend/` 下 `mvn clean package`（会跑单元测试），`frontend/` 下 `npm run build`。
 - **页面验收**：启动后先以 `demo` 登录，在别人的帖子上应没有编辑/删除入口，导航没有「管理后台」，直接访问 `/admin/posts` 被送回首页，携带普通用户 JWT 请求 `/api/admin/posts` 返回 403；再用 `admin` 登录，应看到管理入口，别人的帖子和评论出现「删除（管理员）」而编辑入口仍不显示。进入管理后台可逐项验证搜索、筛选与排序、置顶（首页置顶角标且排在前面）、下架（首页消失且普通用户请求详情 404）、回收站删除/恢复（恢复保留标记与互动数据）、批量操作及空态；移动端菜单可进入后台且页面无横向溢出。退出后用旧令牌请求 `/api/auth/me` 应为 401。也可用浏览器开发者工具查看登录响应：`admin` 的 `user.roles` 包含 `ROLE_ADMIN`，新注册用户只有 `ROLE_USER`。
 

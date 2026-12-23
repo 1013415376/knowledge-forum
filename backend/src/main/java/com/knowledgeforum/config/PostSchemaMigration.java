@@ -5,6 +5,8 @@ import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitializat
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 /**
  * 为已经存在的 forum_post 表补齐帖子治理所需的字段和索引。
  *
@@ -36,6 +38,8 @@ public class PostSchemaMigration implements InitializingBean {
                 "ALTER TABLE forum_post ADD INDEX idx_post_governance (deleted, hidden, pinned, created_at)");
         ensureIndex("idx_post_updated_at",
                 "ALTER TABLE forum_post ADD INDEX idx_post_updated_at (updated_at)");
+        migrateLegacyCategories();
+        ensureCategoryForeignKey();
     }
 
     private void ensureColumn(String columnName, String ddl) {
@@ -55,6 +59,52 @@ public class PostSchemaMigration implements InitializingBean {
                 Integer.class, indexName);
         if (count == null || count == 0) {
             jdbcTemplate.execute(ddl);
+        }
+    }
+
+    /**
+     * 老库中分类是客户端自由提交的字符串。先为所有历史值补充分类行并把空白/保留名归入“其他”，
+     * 再建立外键；否则 ALTER TABLE 会因为找不到父行而失败，或让原帖失去可选分类。
+     * schema.sql/data.sql 已在当前 Bean 之前执行，所以新库通常会直接跳过这里的全部工作。
+     */
+    private void migrateLegacyCategories() {
+        List<String> unknownNames = jdbcTemplate.queryForList(
+                "SELECT DISTINCT p.category FROM forum_post p "
+                        + "LEFT JOIN forum_category c ON c.name = p.category WHERE c.id IS NULL",
+                String.class);
+        if (unknownNames.isEmpty()) {
+            return;
+        }
+        Integer currentMax = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(MAX(sort_order), 0) FROM forum_category", Integer.class);
+        int nextSort = currentMax == null ? 1 : currentMax + 1;
+        for (String rawName : unknownNames) {
+            String normalized = rawName == null ? "" : rawName.trim();
+            if (normalized.isEmpty() || "全部".equals(normalized)) {
+                normalized = "其他";
+            }
+            jdbcTemplate.update(
+                    "INSERT IGNORE INTO forum_category "
+                            + "(name, emoji, color_start, color_end, sort_order) "
+                            + "VALUES (?, '🏷️', '#64748b', '#94a3b8', ?)",
+                    normalized, nextSort++);
+            if (!normalized.equals(rawName)) {
+                jdbcTemplate.update("UPDATE forum_post SET category = ? WHERE category = ?", normalized, rawName);
+            }
+        }
+    }
+
+    /** 外键让重命名级联并阻止绕过 Service 删除仍被引用的分类；先查约束名保证启动幂等。 */
+    private void ensureCategoryForeignKey() {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS "
+                        + "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'forum_post' "
+                        + "AND CONSTRAINT_TYPE = 'FOREIGN KEY' AND CONSTRAINT_NAME = 'fk_post_category'",
+                Integer.class);
+        if (count == null || count == 0) {
+            jdbcTemplate.execute("ALTER TABLE forum_post ADD CONSTRAINT fk_post_category "
+                    + "FOREIGN KEY (category) REFERENCES forum_category (name) "
+                    + "ON UPDATE CASCADE ON DELETE RESTRICT");
         }
     }
 }

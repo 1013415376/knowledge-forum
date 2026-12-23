@@ -31,7 +31,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 帖子服务：帖子列表、分类、详情、发布、编辑、逻辑删除与点赞切换。
+ * 帖子服务：帖子列表、详情、发布、编辑、逻辑删除与点赞切换（分类由 CategoryService 管理）。
  *
  * <p>核心流程与依赖：
  * <ul>
@@ -49,7 +49,7 @@ import java.util.Set;
  *
  * <p>权限要点：
  * <ul>
- *   <li>list、getDetail、getCategories 面向匿名用户；getDetail 仅在已登录时查询点赞状态，匿名固定为 false。</li>
+ *   <li>list、getDetail 面向匿名用户；getDetail 仅在已登录时查询点赞状态，匿名固定为 false。</li>
  *   <li>create/update/delete/toggleLike 的 userId 由 Controller 通过 {@code UserContext.requireUserId()}
  *       取得（未登录会直接报错）；update 要求操作人必须是帖子作者，delete 允许作者或 ROLE_ADMIN 管理员执行，
  *       其他情况返回 403。</li>
@@ -67,9 +67,6 @@ import java.util.Set;
 @Service
 public class PostService {
 
-    /** 分类列表（与前端 chips 保持一致） */
-    private static final List<String> CATEGORIES = List.of(
-            "全部", "后端开发", "前端开发", "人工智能", "数据库", "运维部署", "算法", "其他");
     private static final int MAX_PAGE_SIZE = 50;
     private static final String ALL_CATEGORY = "全部";
 
@@ -78,23 +75,17 @@ public class PostService {
     private final PostLikeMapper postLikeMapper;
     private final PostCacheService postCacheService;
     private final ViewCountService viewCountService;
+    private final CategoryService categoryService;
 
     public PostService(PostMapper postMapper, UserMapper userMapper, PostLikeMapper postLikeMapper,
-                       PostCacheService postCacheService, ViewCountService viewCountService) {
+                       PostCacheService postCacheService, ViewCountService viewCountService,
+                       CategoryService categoryService) {
         this.postMapper = postMapper;
         this.userMapper = userMapper;
         this.postLikeMapper = postLikeMapper;
         this.postCacheService = postCacheService;
         this.viewCountService = viewCountService;
-    }
-
-    /**
-     * 返回帖子分类列表。
-     *
-     * @return 不可变分类名称列表，第一项“全部”表示不过滤分类
-     */
-    public List<String> getCategories() {
-        return CATEGORIES;
+        this.categoryService = categoryService;
     }
 
     /**
@@ -389,14 +380,15 @@ public class PostService {
 
     /**
      * 将请求中的内容字段写入实体：标题、分类、视频/封面地址去除首尾空白；正文保留原始换行与空白；
-     * summary 为空时写空字符串，分类为空时默认“其他”。
+     * summary 为空时写空字符串。分类必须存在于 forum_category 且不能是虚拟筛选项“全部”，
+     * 否则外键失败会暴露为 500；提前由 CategoryService 转成可理解的 400。
      */
     private void applyRequest(Post post, PostRequest request) {
         post.setTitle(request.getTitle() == null ? "" : request.getTitle().trim());
         post.setSummary(request.getSummary() == null ? "" : request.getSummary());
         // 正文保留原始换行与空白
         post.setContent(request.getContent() == null ? "" : request.getContent());
-        post.setCategory(request.getCategory() == null ? "其他" : request.getCategory().trim());
+        post.setCategory(categoryService.requireAssignable(request.getCategory()));
         post.setVideoUrl(request.getVideoUrl() == null ? "" : request.getVideoUrl().trim());
         post.setCoverUrl(request.getCoverUrl() == null ? "" : request.getCoverUrl().trim());
     }

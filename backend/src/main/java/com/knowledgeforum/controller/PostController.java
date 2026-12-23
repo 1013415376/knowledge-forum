@@ -3,10 +3,12 @@ package com.knowledgeforum.controller;
 import com.knowledgeforum.common.PageResult;
 import com.knowledgeforum.common.Result;
 import com.knowledgeforum.common.UserContext;
+import com.knowledgeforum.dto.CategoryVO;
 import com.knowledgeforum.dto.LikeResult;
 import com.knowledgeforum.dto.PostDetailVO;
 import com.knowledgeforum.dto.PostListVO;
 import com.knowledgeforum.dto.PostRequest;
+import com.knowledgeforum.service.CategoryService;
 import com.knowledgeforum.service.PostService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -37,9 +39,11 @@ import java.util.List;
 public class PostController {
 
     private final PostService postService;
+    private final CategoryService categoryService;
 
-    public PostController(PostService postService) {
+    public PostController(PostService postService, CategoryService categoryService) {
         this.postService = postService;
+        this.categoryService = categoryService;
     }
 
     /**
@@ -71,11 +75,12 @@ public class PostController {
      *
      * <p>请求：{@code GET /api/posts/categories}。鉴权：公开接口。</p>
      *
-     * @return 统一响应；{@code data} 为分类名称列表（来源于 PostService 内置的固定分类集合，不查库）
+     * @return 统一响应；{@code data} 为按 sortOrder 排序的数据库分类（id、名称、图标与渐变色）。
+     *         不包含虚拟筛选项“全部”，该值只用于列表查询的 category 参数。
      */
     @GetMapping("/categories")
-    public Result<List<String>> categories() {
-        return Result.success(postService.getCategories());
+    public Result<List<CategoryVO>> categories() {
+        return Result.success(categoryService.listPublic());
     }
 
     /**
