@@ -3,6 +3,7 @@ package com.knowledgeforum.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.knowledgeforum.common.BusinessException;
+import com.knowledgeforum.common.UserContext;
 import com.knowledgeforum.dto.CommentRequest;
 import com.knowledgeforum.dto.CommentVO;
 import com.knowledgeforum.dto.UserVO;
@@ -32,7 +33,7 @@ import java.util.Set;
  *       （逻辑删除记录自动排除），批量查询作者信息后组装 VO。</li>
  *   <li>发布：校验帖子存在、父评论存在且属于同一帖子；仅支持一级回复，若父评论本身是回复，
  *       则归并到其根评论；写入评论后 forum_post.comment_count + 1，并清理帖子详情缓存。</li>
- *   <li>删除：仅评论作者可删；逻辑删除评论，comment_count 原子减 1（不小于 0），并清理详情缓存。</li>
+ *   <li>删除：评论作者或 ROLE_ADMIN 管理员可删；逻辑删除评论，comment_count 原子减 1（不小于 0），并清理详情缓存。</li>
  * </ul>
  *
  * <p>缓存/权限/事务注意点：
@@ -41,7 +42,7 @@ import java.util.Set;
  *       所以 create/delete 都要调用 {@link PostCacheService#evict(Long)}。</li>
  *   <li>create/delete 标注 {@code @Transactional}，评论写库与帖子评论数更新在同一数据库事务中；
  *       缓存清理发生在事务内，数据库回滚不会恢复缓存，但后续读会回源重建。</li>
- *   <li>权限：create 的 userId 由 Controller 通过 UserContext 传入；delete 校验评论作者，非作者 403；
+ *   <li>权限：create 的 userId 由 Controller 通过 UserContext 传入；delete 校验评论作者，非作者且非管理员 403；
  *       评论列表接口匿名可访问。</li>
  * </ul>
  */
@@ -162,12 +163,12 @@ public class CommentService {
     /**
      * 删除评论。
      *
-     * <p>仅评论作者可删除，否则 403；调用 deleteById 触发逻辑删除，随后把所属帖子的 comment_count
+     * <p>仅评论作者或管理员可删除，否则 403；调用 deleteById 触发逻辑删除，随后把所属帖子的 comment_count
      * 原子减 1（GREATEST 保证不小于 0），并清理帖子详情缓存。不会级联删除该评论下的回复。
      *
      * @param commentId 评论 id
      * @param userId    当前登录用户 id
-     * @throws BusinessException 404 评论不存在或已删除；403 非评论作者
+     * @throws BusinessException 404 评论不存在或已删除；403 非评论作者且非管理员
      */
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long commentId, Long userId) {
@@ -175,7 +176,9 @@ public class CommentService {
         if (comment == null) {
             throw new BusinessException(404, "评论不存在或已被删除");
         }
-        if (!userId.equals(comment.getUserId())) {
+        // 归属或角色必须由服务层按数据库中的评论作者、当前请求的实时 authority 判断；
+        // 前端隐藏按钮只是体验，不能作为拒绝越权删除的依据。管理员只可删除，不因此获得编辑评论的能力。
+        if (!userId.equals(comment.getUserId()) && !UserContext.isAdmin()) {
             throw new BusinessException(403, "只能删除自己的评论");
         }
         // deleteById 触发 @TableLogic 逻辑删除（更新 deleted 标记）

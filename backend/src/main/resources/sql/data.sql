@@ -6,6 +6,17 @@ INSERT IGNORE INTO forum_user (id, username, password, nickname, avatar, bio, cr
 (2, 'demo', '$2a$10$PC6kfKjD9PHF15jRMlPQUejXa8X5jaGZBrffYRrW1jyyKaqk.kHcG', '极客阿明', '', '全栈开发者，持续学习中。', '2026-12-01 09:05:00'),
 (3, 'momo', '$2a$10$gipyi9VQJDk.RIoCvJIEheK2DwiZVsCGA3wWYIvF4IiZTYgOU1a2u', '前端喵', '', '前端工程师，喜欢 Vue 与动画。', '2026-12-01 09:10:00');
 
+-- 角色码直接对应 Spring Security 的 ROLE_* authority；SELECT 回填使旧库升级后已有账号也能继续登录使用。
+INSERT IGNORE INTO forum_role (id, code, name) VALUES
+(1, 'ROLE_USER', '普通用户'),
+(2, 'ROLE_ADMIN', '管理员');
+
+INSERT IGNORE INTO forum_user_role (user_id, role_id)
+SELECT u.id, r.id FROM forum_user u INNER JOIN forum_role r ON r.code = 'ROLE_USER';
+
+INSERT IGNORE INTO forum_user_role (user_id, role_id)
+SELECT u.id, r.id FROM forum_user u INNER JOIN forum_role r ON r.code = 'ROLE_ADMIN' WHERE u.username = 'admin';
+
 INSERT IGNORE INTO forum_post (id, user_id, title, summary, content, category, video_url, cover_url, view_count, like_count, comment_count, deleted, created_at, updated_at) VALUES
 (1, 1, 'Spring Boot 3 + MyBatis-Plus 实战笔记', '从项目搭建、统一响应到分页与逻辑删除，记录我在知享论坛后端开发中的实战经验。', '最近在做一个知识分享论坛的后端，技术栈选的是 Spring Boot 3 + MyBatis-Plus + MySQL + Redis。
 

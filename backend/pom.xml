@@ -51,16 +51,30 @@
             <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- 仅使用 BCryptPasswordEncoder，不引入 Spring Security 过滤器链 -->
+        <!-- Spring Security：无状态 Bearer 认证过滤器链、URL 授权与 BCrypt -->
         <dependency>
-            <groupId>org.springframework.security</groupId>
-            <artifactId>spring-security-crypto</artifactId>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <!--
+          JWT 的签发与验签交给成熟实现，避免自行拼接 Base64/JSON 或手写 HMAC 比较。
+          只引入核心 JWT 库；它不提供 OAuth2 授权服务器，也不会隐式启用表单登录。
+        -->
+        <dependency>
+            <groupId>com.auth0</groupId>
+            <artifactId>java-jwt</artifactId>
+            <version>4.4.0</version>
         </dependency>
         <!-- Lombok：编译期生成 getter/setter/构造器/日志字段等，运行时不需要该依赖 -->
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
             <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

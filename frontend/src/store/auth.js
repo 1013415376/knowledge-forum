@@ -22,6 +22,14 @@ export const auth = reactive({
 /** 是否已登录（以本地是否存在 token 为准，用户信息稍后由 /auth/me 补齐） */
 export const isLoggedIn = computed(() => Boolean(auth.token))
 
+/** 是否拥有管理员角色；仅控制页面显示，真正的鉴权由后端每次请求查库判定 */
+export const isAdmin = computed(() => {
+  // token 和 localStorage 里的 user 都可能陈旧或被用户改写；只把 roles 当作后端 /auth/me 返回的界面提示。
+  // 每次受保护操作仍由服务端重新读取角色并返回 401/403，不能把这里的 true 当成访问凭证。
+  const roles = auth.user && auth.user.roles
+  return Array.isArray(roles) && roles.includes('ROLE_ADMIN')
+})
+
 /** 登录 / 注册成功后写入登录态 */
 export function setAuth(token, user) {
   auth.token = token || ''

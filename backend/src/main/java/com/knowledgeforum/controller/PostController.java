@@ -27,10 +27,10 @@ import java.util.List;
  * <p>请求链路：本类位于 Controller 层（路由前缀 {@code /api/posts}），仅做参数绑定、登录态断言与
  * {@link Result} 包装；查询条件、权限校验（是否作者）、缓存与计数维护都在 {@link PostService} 中。</p>
  *
- * <p>鉴权模型：所有 {@code /api/**} 请求先经 {@code AuthInterceptor} 解析可选 token 并填充
- * {@code UserContext}，拦截器本身不拒绝请求。因此读接口（列表、分类、详情）游客可访问，
- * 登录用户访问时还能获得个性化字段（如详情的 {@code liked}）；写接口（发布、编辑、删除、点赞）
- * 在方法内调用 {@link UserContext#requireUserId()}，未登录抛 401，资源归属校验不通过抛 403。</p>
+ * <p>鉴权模型：Spring Security 允许游客读取列表、分类、详情；携带有效 Bearer token 时还能获得
+ * 个性化字段（如详情的 {@code liked}）。写接口只允许 ROLE_USER/ROLE_ADMIN，未登录或 token 失效能被
+ * 过滤器链在进入 Controller 前直接返回 401；方法内的 {@link UserContext#requireUserId()} 是兜底，
+ * 资源归属不符返回 403。管理员可以删除任意帖子，但仍不能冒充作者编辑帖子。</p>
  */
 @RestController
 @RequestMapping("/api/posts")
@@ -136,14 +136,14 @@ public class PostController {
     /**
      * 删除帖子（逻辑删除）。
      *
-     * <p>请求：{@code DELETE /api/posts/{id}}。鉴权：必须登录，且仅帖子作者可删除。</p>
+     * <p>请求：{@code DELETE /api/posts/{id}}。鉴权：必须登录，且仅帖子作者或管理员可删除。</p>
      *
      * <p>副作用：将帖子标记为已删除（{@code @TableLogic}，数据库中 {@code deleted=1} 而非物理删除），
      * 并清理帖子详情缓存。已删除的帖子在详情、评论等接口中表现为不存在。</p>
      *
      * @param id 帖子主键，路径参数
      * @return 统一响应，{@code data} 为 {@code null}
-     * @throws com.knowledgeforum.common.BusinessException 未登录 401、帖子不存在或已删除 404、非作者 403
+     * @throws com.knowledgeforum.common.BusinessException 未登录 401、帖子不存在或已删除 404、非作者且非管理员 403
      */
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable Long id) {

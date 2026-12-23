@@ -7,15 +7,15 @@ import lombok.NoArgsConstructor;
 /**
  * 登录/注册成功响应。
  *
- * <p>{@code token} 是后续请求放在 Authorization: Bearer 后的会话令牌，
- * 对应 Redis 中的 {@code forum:token:<token>} 键；{@code user} 是脱敏后的用户信息。</p>
+ * <p>{@code token} 是后续请求放在 Authorization: Bearer 后的 HMAC-SHA256 JWT，服务端正常登录不保存会话副本；
+ * {@code user} 是脱敏后的用户信息，其中 roles 仅用于本次响应展示。</p>
  */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
 public class AuthResponse {
 
-    /** Redis 会话令牌，默认 7 天有效 */
+    /** 签名 JWT：包含 sub、jti、iat、exp 等声明，默认 7 天有效 */
     private String token;
 
     /** 当前登录用户公开信息（不含密码） */

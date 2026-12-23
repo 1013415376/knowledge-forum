@@ -6,11 +6,12 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.io.Serializable;
+import java.util.List;
 
 /**
  * 用户公开信息（不含密码）。
  *
- * <p>用于登录响应、帖子/评论作者信息以及 Redis 会话缓存中的用户对象。</p>
+ * <p>用于登录响应、认证过滤器取得的当前用户、帖子/评论作者信息。</p>
  */
 @Data
 @NoArgsConstructor
@@ -33,6 +34,13 @@ public class UserVO implements Serializable {
 
     /** 个人简介 */
     private String bio;
+
+    /**
+     * 当前用户拥有的角色码，仅用于认证响应和页面能力提示（如管理员删除入口）。
+     * JWT 和 Redis 拒绝名单都不保存角色；JwtAuthenticationFilter 每次请求都从数据库重新读取并覆盖本字段，
+     * 后端鉴权始终以当次读取的角色为准，不信任客户端或旧令牌中的角色列表。
+     */
+    private List<String> roles;
 
     /**
      * 将实体转换为对外暴露的 VO，刻意不复制 password 字段。

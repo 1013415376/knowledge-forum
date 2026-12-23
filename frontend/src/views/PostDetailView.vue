@@ -6,7 +6,7 @@ import UserAvatar from '../components/UserAvatar.vue'
 import CommentComposer from '../components/CommentComposer.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import { postApi, commentApi } from '../api'
-import { auth, isOwnerOf } from '../store/auth'
+import { auth, isAdmin, isOwnerOf } from '../store/auth'
 import { showToast } from '../store/toast'
 import { categoryMeta } from '../utils/category'
 import { formatCount, formatDateTime, parseDate, timeAgo } from '../utils/format'
@@ -319,9 +319,13 @@ async function submitReply(content) {
   }
 }
 
+/**
+ * 评论删除入口的显示条件：管理员可以清理任意评论，普通用户只能删除自己的评论。
+ * 这里只决定是否渲染按钮；真正是否允许删除由后端根据当前用户和评论归属再次校验。
+ */
 function canDeleteComment(comment) {
   if (!auth.user || !comment || !comment.author) return false
-  return String(comment.author.id) === String(auth.user.id)
+  return isAdmin.value || String(comment.author.id) === String(auth.user.id)
 }
 
 function openDeleteComment(comment) {
@@ -492,9 +496,12 @@ onMounted(() => {
                 <AppIcon name="edit" :size="15" />
                 <span>编辑</span>
               </button>
+            </template>
+            <!-- 编辑权仅属于作者；删除额外允许管理员，因此两个入口各自判断，管理员不会看到编辑按钮。 -->
+            <template v-if="isOwner || isAdmin">
               <button type="button" class="btn btn-danger btn-sm" @click="openDeletePost">
                 <AppIcon name="trash" :size="15" />
-                <span>删除</span>
+                <span>{{ isOwner ? '删除' : '删除（管理员）' }}</span>
               </button>
             </template>
           </div>

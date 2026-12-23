@@ -18,14 +18,14 @@
 
 ## 二、功能特性
 
-- **用户体系**：注册、登录、退出、自动登录；密码使用 BCrypt 哈希存储；登录后签发 UUID Token（Redis 存储，有效期 7 天）。
-- **知识帖**：发布、编辑、删除（逻辑删除，仅作者本人可编辑/删除）；支持标题、摘要、正文、分类、视频、封面。
+- **用户与权限**：注册、登录、退出、自动登录；密码使用 BCrypt 哈希存储；登录/注册成功后签发 HMAC-SHA256 JWT（默认 7 天），服务端不保存正常会话副本，Redis 只记录已退出令牌的 `jti` 拒绝名单。角色存在 MySQL（`ROLE_USER`、`ROLE_ADMIN`），不写进 JWT；权限由后端 Spring Security 无状态过滤器链按数据库实时角色判定，页面按钮只是能力提示。
+- **知识帖**：发布、编辑、删除（逻辑删除）；仅作者本人可编辑或删除自己的帖子，管理员可删除其他用户的帖子用于内容治理，但不能代改他人内容；支持标题、摘要、正文、分类、视频、封面。
 - **浏览与发现**：分类筛选（全部/后端开发/前端开发/人工智能/数据库/运维部署/算法/其他）、关键词搜索（标题/摘要/正文）、最新/热门/最多浏览排序、分页、响应式卡片网格。
 - **帖子详情**：正文保留换行分段展示；视频使用浏览器原生播放器播放（支持封面 poster）；无视频时显示封面；浏览量通过 Redis 计数并定时回写。
 - **点赞**：登录用户可切换点赞/取消点赞，点赞数同步更新，重复点赞有唯一键约束兜底。
-- **评论**：支持 Emoji 选择器、一级回复（对回复再回复会归并到根评论）、删除自己的评论；评论数同步维护。
+- **评论**：支持 Emoji 选择器、一级回复（对回复再回复会归并到根评论）；评论作者和管理员可以删除评论，评论数同步维护。
 - **视频与图片上传**：图片 ≤ 5MB（jpg/jpeg/png/gif/webp），视频 ≤ 200MB（mp4/webm/ogg/mov）；按年月目录存储，带上传进度与预览；也支持直接填写外部视频地址。
-- **统一接口与体验**：统一响应体、中文错误提示、Token 鉴权、CORS、加载/空数据/错误状态、Toast 提示、移动端适配。
+- **统一接口与体验**：统一响应体、中文错误提示、受保护接口统一返回 401/403 JSON、无凭证 Cookie 的无状态 CORS、加载/空数据/错误状态、Toast 提示、移动端适配。
 - **初始化**：数据库与表由后端启动时的 SQL 脚本自动创建/初始化，种子数据幂等，内置演示账号与示例帖。
 
 ---
@@ -37,11 +37,11 @@
 | 组件 | 版本 / 说明 |
 | --- | --- |
 | Java | 21 |
-| Spring Boot | 3.4.0（`spring-boot-starter-web`、`spring-boot-starter-data-redis`、`spring-boot-starter-validation`） |
+| Spring Boot | 3.4.0（`spring-boot-starter-web`、`spring-boot-starter-security`、`spring-boot-starter-data-redis`、`spring-boot-starter-validation`） |
 | MyBatis-Plus | 3.5.12（`mybatis-plus-spring-boot3-starter`，不使用分页拦截器，分页手写 `LIMIT offset, size`） |
 | MySQL | 9.0.1（JDBC 驱动 `mysql-connector-j`，版本由 Spring Boot BOM 管理） |
 | Redis | 本地 `localhost:6379`，数据库 0，无密码 |
-| 密码加密 | `spring-security-crypto` 的 `BCryptPasswordEncoder`（不使用 Spring Security 过滤器链） |
+| 认证与密码 | Spring Security 无状态 `SecurityFilterChain` + 自定义 `JwtAuthenticationFilter`；`java-jwt 4.4.0` 签发/验证 HS256 JWT（密钥由 `JWT_SECRET` 配置）；Redis 仅用于退出拒绝名单；`BCryptPasswordEncoder` 加密密码；数据库实时角色映射为 authority |
 | 代码简化 | Lombok（版本由 Spring Boot BOM 管理，仅编译期生效；IDEA 需安装并启用 Lombok 插件） |
 | 构建 | Maven 3.9.9，离线模式 `mvn -o` |
 | 端口 | 8080 |
@@ -81,22 +81,24 @@ knowledge-forum/
 │  ├─ pom.xml                    # Spring Boot 3.4.0 父 POM；当前 artifactId=knowledge-forum, version=1.0.0, java.version=17
 │  ├─ target/                    # 构建产物（已忽略）
 │  ├─ uploads/                   # 运行时上传目录（已忽略）
-│  └─ src/main/
-│     ├─ java/com/knowledgeforum/
+│  └─ src/
+│     ├─ main/java/com/knowledgeforum/
 │     │  ├─ KnowledgeForumApplication.java
 │     │  ├─ common/              # Result、PageResult、BusinessException、GlobalExceptionHandler、UserContext
-│     │  ├─ config/              # WebConfig、AuthInterceptor、RedisCacheConfig、SchedulingConfig
+│     │  ├─ config/              # SecurityConfig、WebConfig、RedisCacheConfig、JacksonConfig、SchedulingConfig
 │     │  ├─ controller/          # AuthController、PostController、CommentController、UploadController
 │     │  ├─ dto/                 # 请求/响应对象（UserVO、PostListVO、PostDetailVO、CommentVO 等）
 │     │  ├─ entity/              # User、Post、Comment、PostLike
-│     │  ├─ mapper/              # UserMapper、PostMapper、CommentMapper、PostLikeMapper
+│     │  ├─ mapper/              # UserMapper、PostMapper、CommentMapper、PostLikeMapper、UserRoleMapper（角色查询）
+│     │  ├─ security/            # JwtTokenService（签发/验签）、JwtAuthenticationFilter（JWT + 实时角色 → SecurityContext）
 │     │  ├─ service/             # AuthService、PostService、PostCacheService、CommentService、UploadService、ViewCountService
 │     │  └─ task/                # ViewCountSyncTask（浏览量定时落库）
-│     └─ resources/
-│        ├─ application.yml      # 端口、数据源、Redis、上传目录等配置
-│        └─ sql/
-│           ├─ schema.sql        # 建表脚本（CREATE TABLE IF NOT EXISTS）
-│           └─ data.sql          # 种子数据（INSERT IGNORE）
+│     ├─ main/resources/
+│     │  ├─ application.yml      # 端口、数据源、Redis、上传目录等配置
+│     │  └─ sql/
+│     │     ├─ schema.sql        # 建表脚本（CREATE TABLE IF NOT EXISTS）
+│     │     └─ data.sql          # 种子数据（INSERT IGNORE）
+│     └─ test/java/com/knowledgeforum/            # security/（JWT、过滤器）与 service/（认证流程）等安全单元测试
 └─ frontend/
    ├─ package.json
    ├─ package-lock.json
@@ -117,11 +119,11 @@ knowledge-forum/
 
 ### 后端新人阅读顺序
 
-1. `KnowledgeForumApplication.java` 和 `config/`：先看 `WebConfig`、`AuthInterceptor`、`RedisCacheConfig`、`JacksonConfig`，理解请求如何经过登录解析、统一时间格式、缓存和静态资源映射。
-2. `src/main/resources/sql/schema.sql`、`data.sql` 与 `entity/`、`mapper/`：掌握 4 张表及 MyBatis-Plus 逻辑删除、唯一约束。
+1. `KnowledgeForumApplication.java` 和 `config/`：先看 `SecurityConfig`、`security/JwtTokenService`、`security/JwtAuthenticationFilter`、`WebConfig`、`RedisCacheConfig`、`JacksonConfig`，理解默认拒绝规则、JWT 签发/验签、Redis 撤销检查、实时角色校验、统一 JSON 401/403、时间格式、缓存和静态资源映射。
+2. `src/main/resources/sql/schema.sql`、`data.sql` 与 `entity/`、`mapper/`：掌握业务表、`forum_role` / `forum_user_role` 关联表、旧库升级回填，以及 MyBatis-Plus 逻辑删除、唯一约束和并发更新。
 3. `controller/` → `service/`：按接口从 `AuthController`、`PostController`、`CommentController`、`UploadController` 往下追；核心流程集中在 `AuthService`、`PostService`、`PostCacheService`、`CommentService`、`UploadService`、`ViewCountService`。
-4. 公共层 `common/` 和 `dto/`：`Result`/`PageResult` 是统一响应格式，`UserContext` 保存当前登录用户，`GlobalExceptionHandler` 负责异常转 HTTP 状态。
-5. 关键 Redis key：`forum:token:<token>`（登录会话，7 天）、`postDetail::<id>`（帖子详情缓存，30 分钟）、`forum:post:views:<id>`（待落库浏览量）、`forum:post:views:dirty`（待同步帖子集合）。
+4. 公共层 `common/` 和 `dto/`：`Result`/`PageResult` 是统一响应格式，`UserContext` 从本次请求的 Spring Security 主体读取当前用户；`GlobalExceptionHandler` 负责异常转统一 HTTP 状态。
+5. 关键 Redis key：`forum:jwt:revoked:<jti>`（已退出 JWT 的拒绝标记，TTL 对齐该令牌的剩余有效期，最长 7 天）、`postDetail::<id>`（帖子详情缓存，30 分钟）、`forum:post:views:<id>`（待落库浏览量）、`forum:post:views:dirty`（待同步帖子集合）。旧版登录会话 `forum:token:<token>` 不再读取，遗留键到期后自然消失。
 
 > 后端实体、DTO、统一响应和异常处理已使用 Lombok（`@Data`、`@NoArgsConstructor`、`@AllArgsConstructor`、`@Slf4j` 等）。在 IDE 中需要安装并启用 Lombok 插件，否则源码里看不到自动生成的 getter/setter，但不影响 Maven 编译。
 
@@ -135,7 +137,7 @@ knowledge-forum/
 | Maven | **3.9.9** | 离线仓库位于 `D:\dev\maven\apache-maven-3.9.9-bin\apache-maven-3.9.9\warehouse`（以本机 settings.xml 配置为准） |
 | Node.js | **20.18**（含 npm 11） | `node`、`npm` 需在 PATH 中；依赖已缓存，本地安装使用 `--offline` |
 | MySQL | **9.0.1**（localhost:3306） | 用户名 `root`，密码 `root`，数据库 `knowledge_forum`（自动创建） |
-| Redis | 本地 localhost:6379，database 0，无密码 | 用于 Token、帖子详情缓存、浏览量计数 |
+| Redis | 本地 localhost:6379，database 0，无密码 | 用于 JWT `jti` 退出拒绝名单、帖子详情缓存、浏览量计数；正常登录会话和角色都不存 Redis |
 | 操作系统 | Windows 10/11 | 启动脚本为 PowerShell（Windows PowerShell 5.1 与 PowerShell 7+ 均可） |
 | 网络 | **无外网** | Maven 用 `-o`，npm 用 `--offline`；依赖均已预置 |
 
@@ -149,14 +151,14 @@ knowledge-forum/
 
 - 地址：`localhost:3306`，用户名 `root`，密码 `root`。
 - 数据库：`knowledge_forum`。JDBC URL 带有 `createDatabaseIfNotExist=true`，首次启动会自动建库。
-- 表：`forum_user`、`forum_post`、`forum_comment`、`forum_post_like`，字符集 `utf8mb4`（支持 Emoji）。
+- 表：`forum_user`、`forum_role`、`forum_user_role` 以及 `forum_post`、`forum_comment`、`forum_post_like`，字符集 `utf8mb4`（支持 Emoji）。角色表与用户角色关联表由 `schema.sql` 自动创建，`data.sql` 幂等写入 `ROLE_USER` / `ROLE_ADMIN`，并为升级后的既有用户补齐普通用户角色、为 `admin` 补齐管理员角色。
 - **数据库、表与种子数据由 SQL 初始化脚本自动创建**：后端启动时 `spring.sql.init.mode=always`，依次执行 `classpath:sql/schema.sql` 与 `classpath:sql/data.sql`；脚本使用 `CREATE TABLE IF NOT EXISTS`、`INSERT IGNORE`，可重复执行。
 - 默认连接配置写在 `backend/src/main/resources/application.yml` 中，若本机 MySQL 密码或端口不同，请修改该文件（保持 DB 名 `knowledge_forum` 即可）。
 
 ### 2. Redis
 
 - 地址：`localhost:6379`，database `0`，无密码。
-- 用途：登录 Token（`forum:token:{token}`，值为 UserVO JSON，TTL 7 天）、帖子详情缓存（`postDetail`，TTL 30 分钟）、浏览量增量（`forum:post:views:{id}` 与 `forum:post:views:dirty`）。
+- 用途：已退出 JWT 的拒绝名单（`forum:jwt:revoked:{jti}`，值 `"1"`，TTL 只到该令牌原有过期时刻）、帖子详情缓存（`postDetail`，TTL 30 分钟）、浏览量增量（`forum:post:views:{id}` 与 `forum:post:views:dirty`）。正常登录不写 Redis，每次访问先验签再查拒绝名单；Redis 异常时按未登录 fail-closed。
 - 配置项位于 `application.yml` 的 `spring.data.redis.*`（host/port/database/timeout=3s）。
 
 ### 3. 后端配置
@@ -172,6 +174,8 @@ knowledge-forum/
 | `spring.servlet.multipart.max-file-size` | `200MB` |
 | `spring.servlet.multipart.max-request-size` | `210MB` |
 | `app.upload-dir` | `./uploads`（相对后端工作目录，即 `backend/uploads`） |
+| `app.jwt.secret` | `${JWT_SECRET:...}`：HS256 签名密钥，至少 32 个 UTF-8 字节；仓库内置值只供本地开发，生产必须用环境变量 `JWT_SECRET` 覆盖为强随机值 |
+| `app.jwt.ttl` | `7d`：新签发 JWT 的有效期；修改它只影响之后签发的令牌。紧急撤销单个令牌请走退出接口；更换 `JWT_SECRET` 会使全部旧令牌验签失败，可用于批量吊销 |
 
 > 若以其他工作目录启动后端，`./uploads` 会相对该目录解析；脚本启动时固定在后端目录（`backend/`）下运行，因此上传文件默认位于 `backend/uploads/`。
 
@@ -296,52 +300,60 @@ npm run build
 
 后端首次启动时由 `data.sql` 写入，密码均为 `123456`（BCrypt 哈希，真实可登录）：
 
-| 用户名 | 密码 | 昵称 |
-| --- | --- | --- |
-| `admin` | `123456` | 站长小知 |
-| `demo` | `123456` | 极客阿明 |
-| `momo` | `123456` | 前端喵 |
+| 用户名 | 密码 | 昵称 | 角色 |
+| --- | --- | --- | --- |
+| `admin` | `123456` | 站长小知 | `ROLE_USER`、`ROLE_ADMIN` |
+| `demo` | `123456` | 极客阿明 | `ROLE_USER` |
+| `momo` | `123456` | 前端喵 | `ROLE_USER` |
 
-登录页也会提示演示账号。示例帖共 3 篇（后端开发、前端开发、人工智能），其中人工智能示例帖带有示例视频地址 <https://www.w3schools.com/html/mov_bbb.mp4>；示例评论包含 `👍`、`😄` 等 Emoji 以及一条回复。
+登录页也会提示演示账号。`admin` 用于验收管理员删除他人帖子/评论；`demo`、`momo` 或新注册账号是普通用户。示例帖共 3 篇（后端开发、前端开发、人工智能），其中人工智能示例帖带有示例视频地址 <https://www.w3schools.com/html/mov_bbb.mp4>；示例评论包含 `👍`、`😄` 等 Emoji 以及一条回复。
 
 ---
 
 ## 九、核心 API 摘要
 
 - 基础路径：`http://localhost:8080/api`（前端通过 Vite 代理访问 `/api`）。
-- 认证方式：请求头 `Authorization: Bearer <token>`；Token 为 UUID，存 Redis `forum:token:{token}`，TTL 7 天；登录/注册成功返回 `{ token, user }`。
+- 认证方式：请求头 `Authorization: Bearer <JWT>`。JWT 使用 HMAC-SHA256，包含 `iss=knowledge-forum`、`aud=knowledge-forum-api`、`sub`（用户 ID）、`jti`、`iat`、`exp`，默认 7 天；不含密码或角色。登录/注册成功返回 `{ token, user }`；退出将当前 `jti` 写入限时 Redis 拒绝名单。后端每次请求先验签，再确认未被撤销且用户仍存在，最后实时查询数据库角色（降权/删用户立即生效）。
 - 统一响应（成功）：`{ "code": 0, "message": "success", "data": ... }`；失败使用对应 HTTP 状态码（400/401/403/404/409/413/500），响应体为 `{ "code": <HTTP状态码>, "message": "中文提示", "data": null }`。
 - 时间字段格式：`yyyy-MM-dd HH:mm:ss`（Asia/Shanghai）。
-- CORS 允许 `http://localhost:5173`。
+- CORS：`WebConfig` 为 `/api/**` 与 `/uploads/**` 设置 `allowedOriginPatterns("*")`，但 `allowCredentials(false)`；认证只靠前端显式加上的 `Authorization: Bearer` 头，不靠会自动携带的 Cookie，因此第三方站点无法凭浏览器会话读取或代发已登录请求。上线时如已有固定域名，可把来源收紧为该域名白名单。
 
 | 模块 | 方法 | 路径 | 需登录 | 说明 |
 | --- | --- | --- | --- | --- |
 | 认证 | POST | `/api/auth/register` | 否 | 注册并自动登录；body `{ username, password, nickname }`；用户名重复返回 409 |
-| 认证 | POST | `/api/auth/login` | 否 | 登录；body `{ username, password }`；返回 `{ token, user }` |
-| 认证 | POST | `/api/auth/logout` | 是 | 退出登录，删除 Redis 中的 Token |
+| 认证 | POST | `/api/auth/login` | 否 | 登录；body `{ username, password }`；返回 `{ token, user }`；错误账号或密码统一 401 和同一句中文提示 |
+| 认证 | POST | `/api/auth/logout` | 是 | 退出登录，将当前 JWT 的 `jti` 加入 Redis 拒绝名单至其自然过期；不影响同账号其他设备的令牌，重复退出幂等 |
 | 认证 | GET | `/api/auth/me` | 是 | 获取当前登录用户 `UserVO` |
 | 帖子 | GET | `/api/posts` | 否 | 分页列表；参数 `page`、`size`(默认 9，上限 50)、`category`（空或「全部」不过滤）、`keyword`（标题/摘要/正文模糊匹配）、`sort`（`latest` 默认 / `hot` / `views`） |
 | 帖子 | GET | `/api/posts/categories` | 否 | 分类数组：`["全部","后端开发","前端开发","人工智能","数据库","运维部署","算法","其他"]` |
 | 帖子 | GET | `/api/posts/{id}` | 可选 | 帖子详情 `PostDetailVO`；不存在/已删 404；每次访问浏览量 +1（Redis 计数）；带有效 Token 时 `liked` 表示当前用户是否已点赞 |
 | 帖子 | POST | `/api/posts` | 是 | 发布帖子；body `{ title(≤200,必填), summary(≤500), content(≤50000,必填), category(必填), videoUrl(≤500), coverUrl(≤500) }` |
 | 帖子 | PUT | `/api/posts/{id}` | 是 | 编辑帖子（仅作者，否则 403）；body 同发布 |
-| 帖子 | DELETE | `/api/posts/{id}` | 是 | 删除帖子（仅作者，逻辑删除） |
+| 帖子 | DELETE | `/api/posts/{id}` | 是 | 删除帖子（逻辑删除）；仅作者或管理员，其他登录用户 403 |
 | 点赞 | POST | `/api/posts/{id}/like` | 是 | 切换点赞；返回 `{ liked, likeCount }` |
 | 评论 | GET | `/api/posts/{postId}/comments` | 否 | 评论列表 `CommentVO[]`，按创建时间升序，不含已删除 |
 | 评论 | POST | `/api/posts/{postId}/comments` | 是 | 发表评论/回复；body `{ content(≤1000,必填), parentId(可空) }`；仅一级回复，回复回复会归并到根评论；帖子评论数 +1 |
-| 评论 | DELETE | `/api/comments/{id}` | 是 | 删除评论（仅评论作者，逻辑删除）；帖子评论数 -1（不小于 0） |
+| 评论 | DELETE | `/api/comments/{id}` | 是 | 删除评论（逻辑删除）；仅评论作者或管理员，其他登录用户 403；帖子评论数 -1（不小于 0） |
 | 上传 | POST | `/api/upload` | 是 | `multipart/form-data`，字段 `file`，可选 `type=image|video`；返回 `{ url, type, originalName, size }`；图片 ≤ 5MB，视频 ≤ 200MB |
 | 静态资源 | GET | `/uploads/**` | 否 | 映射到 `app.upload-dir`，返回已上传的图片/视频 |
 
 主要返回对象：
 
-- `UserVO`：`{ id, username, nickname, avatar, bio }`（不返回密码）
+- `UserVO`：`{ id, username, nickname, avatar, bio, roles }`（不返回密码；`roles` 仅作页面能力提示，登录/注册和 `/api/auth/me` 从数据库实时填充，不写进 JWT 或 Redis）
 - `PostListVO`：`{ id, title, summary, category, coverUrl, videoUrl, author, viewCount, likeCount, commentCount, createdAt }`
 - `PostDetailVO`：在 `PostListVO` 基础上增加 `{ content, liked }`
 - `CommentVO`：`{ id, postId, parentId, content, author, createdAt }`（`parentId` 为 `null` 表示顶级评论）
 - `PageResult<T>`：`{ records, total, page, size, pages }`
 
 > 列表摘要（summary）为空时由正文截取前 120 字符自动生成；更多细节（校验规则、缓存与浏览量同步策略等）以 `SPEC.md` 为准。
+
+### 安全边界与可见效果
+
+- **默认拒绝**：Spring Security 过滤器链只匿名开放注册/登录、帖子列表/分类/详情/评论的 GET 读取，以及上传资源 GET/HEAD；其余 `/api/**` 都需要有效会话。旧的拦截器“先放行、控制器各自记得校验”已删除，新增接口不会默认裸奔。
+- **退出即失效且仅撤销当前令牌**：`POST /api/auth/logout` 自己也需要有效令牌；成功后把该 JWT 的 `jti` 写入 Redis 拒绝名单直到原 `exp`，再使用旧令牌立即 401；同账号其他设备/其他用户的令牌不受影响。无状态 JWT 不支持服务端单方面召回一枚尚未过期的丢失令牌，确需全量失效时应轮换签名密钥。
+- **对象级权限**：普通用户只能修改或删除自己的帖子、删除自己的评论；管理员可删除他人违规内容，但不能编辑或冒用作者身份。服务层用当前认证主体 ID 与资源作者 ID 比较，前端隐藏按钮不是安全边界。
+- **认证与密码**：HttpBasic、表单登录、默认 `/logout` 均关闭，`SessionCreationPolicy.STATELESS`。JWT 验签失败、签名被篡改、过期、签发者/受众不符或缺少 `jti` 的令牌按未登录处理且不查 Redis/数据库；Redis 拒绝名单无明确答复、Redis 或数据库/角色查询异常时失败关闭（fail-closed）。切换到 JWT 后旧版 `forum:token:*` 随机令牌不再被接受，已登录用户需重新登录。密码只以 BCrypt 哈希入库，响应不含 `password` 字段。
+- **页面提示**：`admin` 登录后在别人的帖子和评论上能看到「删除（管理员）」，自己的内容仍是普通「编辑 / 删除」；普通账号看不到越权按钮，直接调接口同样返回 403。
 
 ---
 
@@ -385,13 +397,13 @@ Invoke-RestMethod -Uri 'http://localhost:8080/api/upload' -Method Post -Headers 
 - Emoji 以 Unicode 字符直接发送与展示（如 `👍`、`😄`），不做 shortcode 转换，也不依赖外部图片或字体 CDN。
 - 数据库使用 `utf8mb4` 字符集，评论内容限制 ≤ 1000 字符，可正常保存与显示 Emoji。
 - 回复仅支持一级：对某条回复再次回复时，后端会把 `parentId` 归并为其根评论 ID；前端按「顶级评论最新在前、回复按时间正序」展示。
-- 登录用户可删除自己的评论（逻辑删除，评论数同步减少）；未登录时评论区显示登录提示。
+- 评论作者可删除自己的评论，管理员可删除其他用户的评论（均为逻辑删除，评论数同步减少）；未登录时评论区显示登录提示。
 
 ---
 
 ## 十一、数据库初始化与重置
 
-- 表结构：`forum_user`、`forum_post`、`forum_comment`、`forum_post_like`，逻辑删除字段 `deleted`（0 正常、1 删除），点赞表有唯一键 `(post_id, user_id)`。
+- 表结构：`forum_user`、`forum_role`、`forum_user_role`、`forum_post`、`forum_comment`、`forum_post_like`（角色关联见第 5 节安全说明）；业务表用逻辑删除字段 `deleted`（0 正常、1 删除），点赞表有唯一键 `(post_id, user_id)`，角色码有唯一键，用户角色组合有联合主键防重复授权。
 - 每次后端启动都会执行 `schema.sql`、`data.sql`（幂等），种子用户和示例帖不会重复插入。
 - 如删除过示例帖/示例数据，重启后端**不会**恢复（`INSERT IGNORE` 不会覆盖已存在的 ID，逻辑删除的数据仍存在）。需要完全重置时：
 
@@ -402,6 +414,12 @@ DROP DATABASE IF EXISTS knowledge_forum;
 然后重启后端，重新自动建库、建表并写入种子数据。也可以只清空业务表后重启（`DELETE FROM forum_post_like; DELETE FROM forum_comment; DELETE FROM forum_post; DELETE FROM forum_user;`）。
 
 - 浏览量：访问详情时 Redis `INCR forum:post:views:{id}` 并将 id 加入 `forum:post:views:dirty`；定时任务每 60 秒把增量累加回 `forum_post.view_count` 并清理缓存。Redis 数据丢失只会影响尚未落库的浏览量增量，不影响帖子与其他数据。
+
+### 安全相关测试
+
+- **认证相关单元测试**（无需启动数据库或 Redis）：在 `backend/` 执行 `mvn test`。`JwtTokenServiceTest` 7 项验证 HS256 签发字段/随机 `jti`、篡改与错误密钥、过期、issuer/audience、缺失声明及弱密钥快速失败；`JwtAuthenticationFilterTest` 7 项验证有效 JWT + 实时数据库角色、缺少 Bearer、过期/撤销、空角色、Redis/角色查询异常的 fail-closed 与上下文清理；`AuthServiceJwtTest` 8 项验证登录/注册不写会话、有效令牌恢复最新用户、拒绝名单命中/未知/异常、仅撤销当前 `jti`、退出忽略无效/过期令牌。当前全量 29 项测试（含原有服务层测试）通过。
+- **前后端构建**：`backend/` 下 `mvn clean package`（会跑单元测试），`frontend/` 下 `npm run build`。
+- **页面验收**：启动后先以 `demo` 登录，在别人的帖子上应没有编辑/删除入口；再用 `admin` 登录，别人的帖子和评论出现「删除（管理员）」而编辑入口仍不显示；退出后用旧令牌请求 `/api/auth/me` 应为 401。也可用浏览器开发者工具查看登录响应：`admin` 的 `user.roles` 包含 `ROLE_ADMIN`，新注册用户只有 `ROLE_USER`。
 
 ---
 

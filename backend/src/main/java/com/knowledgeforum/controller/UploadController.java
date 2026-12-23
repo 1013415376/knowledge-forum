@@ -18,8 +18,8 @@ import org.springframework.web.multipart.MultipartFile;
  * 上传成功后返回以 {@code /uploads/...} 开头的相对 URL，该路径由
  * {@link com.knowledgeforum.config.WebConfig} 映射为静态资源，前端可直接用于 {@code <img>} / {@code <video>}。</p>
  *
- * <p>鉴权模型：拦截器不拒绝未登录请求，本接口在方法内显式调用 {@link UserContext#requireUser()}，
- * 因此上传必须登录，否则返回 401。</p>
+ * <p>鉴权模型：/api/upload 不在 Spring Security 的公开白名单中，匿名或失效 token 由过滤器链返回 JSON 401；
+ * 方法内的 {@link UserContext#requireUser()} 作为兜底，因此上传必须登录。</p>
  */
 @RestController
 @RequestMapping("/api")

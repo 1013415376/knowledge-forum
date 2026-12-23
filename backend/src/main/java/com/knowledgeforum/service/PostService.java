@@ -51,7 +51,8 @@ import java.util.Set;
  * <ul>
  *   <li>list、getDetail、getCategories 面向匿名用户；getDetail 仅在已登录时查询点赞状态，匿名固定为 false。</li>
  *   <li>create/update/delete/toggleLike 的 userId 由 Controller 通过 {@code UserContext.requireUserId()}
- *       取得（未登录会直接报错）；update/delete 还要求操作人必须是帖子作者，否则 403。</li>
+ *       取得（未登录会直接报错）；update 要求操作人必须是帖子作者，delete 允许作者或 ROLE_ADMIN 管理员执行，
+ *       其他情况返回 403。</li>
  * </ul>
  *
  * <p>事务/一致性注意点：
@@ -289,19 +290,21 @@ public class PostService {
     /**
      * 删除帖子（逻辑删除）。
      *
-     * <p>校验帖子存在且属于当前用户（否则 403），调用 deleteById 触发 MyBatis-Plus 逻辑删除
+     * <p>校验帖子存在，且属于当前用户或当前用户为管理员（否则 403），调用 deleteById 触发 MyBatis-Plus 逻辑删除
      * （将 deleted 置为已删除，而非物理删除），随后清理详情缓存。评论等关联数据不会被级联删除。
      *
      * @param id     帖子 id
      * @param userId 当前登录用户 id
-     * @throws BusinessException 404 帖子不存在或已删除；403 非作者
+     * @throws BusinessException 404 帖子不存在或已删除；403 非作者且非管理员
      */
     public void delete(Long id, Long userId) {
         Post existing = postMapper.selectById(id);
         if (existing == null) {
             throw new BusinessException(404, "帖子不存在或已被删除");
         }
-        if (!userId.equals(existing.getUserId())) {
+        // 作者可管理自己的帖子，管理员可代为删除治理内容；两种身份都只授予删除权。
+        // 编辑入口仍在 update 中严格限定作者，避免“有管理权”扩大为可以改写别人的原文。
+        if (!userId.equals(existing.getUserId()) && !UserContext.isAdmin()) {
             throw new BusinessException(403, "只能删除自己的帖子");
         }
         // deleteById 触发 @TableLogic 逻辑删除（更新 deleted 标记）

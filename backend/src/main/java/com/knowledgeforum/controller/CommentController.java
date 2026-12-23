@@ -23,9 +23,9 @@ import java.util.List;
  * 和 {@code /api/comments/{id}}（按评论删除）下，因此类级 {@code @RequestMapping} 只写到 {@code /api}。
  * 排序、回复归并、评论数维护和缓存失效都在 {@link CommentService} 中完成。</p>
  *
- * <p>鉴权模型：拦截器对所有 {@code /api/**} 请求尝试解析 token 但不拒绝未登录请求；
- * 评论列表公开可读，发布与删除在方法内调用 {@link UserContext#requireUserId()}，未登录返回 401；
- * 删除还会校验评论归属，非本人返回 403。</p>
+ * <p>鉴权模型：评论列表公开可读；发布与删除只对有效登录会话开放，未登录由 Spring Security 在进入
+ * Controller 前统一返回 401，方法内的 {@link UserContext#requireUserId()} 作为兜底。删除还会校验评论归属，
+ * 作者本人或管理员可删，其他登录用户返回 403。</p>
  */
 @RestController
 @RequestMapping("/api")
@@ -76,14 +76,14 @@ public class CommentController {
     /**
      * 删除评论（逻辑删除）。
      *
-     * <p>请求：{@code DELETE /api/comments/{id}}。鉴权：必须登录，且仅评论作者可删除。</p>
+     * <p>请求：{@code DELETE /api/comments/{id}}。鉴权：必须登录，且仅评论作者或管理员可删除。</p>
      *
      * <p>副作用：在事务内逻辑删除评论、将所属帖子的 {@code comment_count} 减 1（下限为 0），
      * 并清理帖子详情缓存。</p>
      *
      * @param id 评论主键，路径参数
      * @return 统一响应，{@code data} 为 {@code null}
-     * @throws com.knowledgeforum.common.BusinessException 未登录 401、评论不存在或已删除 404、非评论作者 403
+     * @throws com.knowledgeforum.common.BusinessException 未登录 401、评论不存在或已删除 404、非作者且非管理员 403
      */
     @DeleteMapping("/comments/{id}")
     public Result<Void> delete(@PathVariable Long id) {

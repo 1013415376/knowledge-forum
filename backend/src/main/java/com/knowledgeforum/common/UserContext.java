@@ -1,30 +1,21 @@
 package com.knowledgeforum.common;
 
 import com.knowledgeforum.dto.UserVO;
+import com.knowledgeforum.security.RoleCodes;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
- * 当前请求登录用户上下文（ThreadLocal）。
+ * 当前请求登录用户上下文：从 Spring Security 的 SecurityContext 读取身份，不再自行维护 ThreadLocal。
  *
- * <p>请求进入时由 AuthInterceptor 解析 token 并调用 {@link #set(UserVO)} 写入，
- * 请求结束时在 finally 中调用 {@link #clear()} 清理，避免线程复用导致用户信息串号或内存泄漏。
- * Controller/Service 需要登录态时统一调用 {@link #requireUser()} 或 {@link #requireUserId()}。</p>
+ * <p>JwtAuthenticationFilter 验证 Bearer JWT、检查退出拒绝名单并从数据库加载用户后，以 UserVO 为 principal 写入 SecurityContext；
+ * Spring Security 过滤器链负责在请求结束时清理上下文。受保护接口先由 SecurityFilterChain 拒绝匿名请求，
+ * Service 中仍保留归属检查以及 {@link #requireUser()} 等业务层兜底。</p>
  */
 public final class UserContext {
 
-    /** 每个处理请求的线程独立的用户上下文；必须成对 set/clear */
-    private static final ThreadLocal<UserVO> HOLDER = new ThreadLocal<>();
-
     private UserContext() {
         // 工具类，禁止实例化
-    }
-
-    /**
-     * 将当前请求的登录用户放入线程上下文。
-     *
-     * @param user 登录用户；未登录时传入 null 或不清除旧值都应在拦截器中处理
-     */
-    public static void set(UserVO user) {
-        HOLDER.set(user);
     }
 
     /**
@@ -32,14 +23,28 @@ public final class UserContext {
      * 仅适用于可选登录的接口（如详情页根据用户附加 liked 状态）。
      */
     public static UserVO get() {
-        return HOLDER.get();
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        // 只接受本应用过滤器放入的 UserVO；Spring 的匿名 Authentication 或字符串 principal 都视为未登录。
+        if (authentication != null && authentication.isAuthenticated()
+                && authentication.getPrincipal() instanceof UserVO user) {
+            return user;
+        }
+        return null;
     }
 
     /**
-     * 清理当前线程的登录用户，必须在请求结束时调用。
+     * 判断当前已认证用户是否拥有指定 authority（例如 ROLE_ADMIN）。
+     * 权限来源是每次请求从数据库加载的角色，而不是客户端可读的 JWT 载荷。
      */
-    public static void clear() {
-        HOLDER.remove();
+    public static boolean hasRole(String role) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null && authentication.isAuthenticated()
+                && authentication.getAuthorities().stream().anyMatch(a -> role.equals(a.getAuthority()));
+    }
+
+    /** 当前用户是否拥有管理员角色；用于帖子、评论的删除兜底，不改变编辑的作者归属限制。 */
+    public static boolean isAdmin() {
+        return hasRole(RoleCodes.ROLE_ADMIN);
     }
 
     /**
@@ -48,7 +53,7 @@ public final class UserContext {
      * @return 当前登录用户
      */
     public static UserVO requireUser() {
-        UserVO user = HOLDER.get();
+        UserVO user = get();
         if (user == null) {
             throw new BusinessException(401, "请先登录");
         }

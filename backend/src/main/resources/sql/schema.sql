@@ -13,6 +13,21 @@ CREATE TABLE IF NOT EXISTS forum_user (
     UNIQUE KEY uk_user_username (username)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '论坛用户';
 
+CREATE TABLE IF NOT EXISTS forum_role (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '角色 ID',
+    code VARCHAR(50) NOT NULL COMMENT 'Spring Security 角色码，以 ROLE_ 开头',
+    name VARCHAR(50) NOT NULL COMMENT '角色显示名称',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_role_code (code)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '论坛角色';
+
+CREATE TABLE IF NOT EXISTS forum_user_role (
+    user_id BIGINT NOT NULL COMMENT '用户 ID',
+    role_id BIGINT NOT NULL COMMENT '角色 ID',
+    PRIMARY KEY (user_id, role_id),
+    KEY idx_user_role_role_id (role_id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '用户角色关联';
+
 CREATE TABLE IF NOT EXISTS forum_post (
     id BIGINT NOT NULL AUTO_INCREMENT COMMENT '帖子 ID',
     user_id BIGINT NOT NULL COMMENT '作者 ID',
